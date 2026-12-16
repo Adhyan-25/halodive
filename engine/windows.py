@@ -122,13 +122,38 @@ class Window:
                 return h, (local.x, local.y)
             h = child
 
-    def keyboard_target(self):
+    def keyboard_target(self, typing=False):
         info = ThreadWindows()
         info.size = c.sizeof(info)
         if not user.GetGUIThreadInfo(self.check(self.handle), c.byref(info)):
             raise ValueError("Cannot identify the active field.")
         child = info.focus or info.caret or info.active or self.handle
+        # A confirmation dialog can leave a background thread with no focused
+        # control. Avoid sending the text to the frame where it is discarded.
+        if typing and child == self.handle:
+            edits = []
+            callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+            @callback
+            def collect(h, _):
+                name = c.create_unicode_buffer(128)
+                user.GetClassNameW(w.HWND(h), name, len(name))
+                control = name.value.lower()
+                if (control == "edit" or control.startswith(("richedit", "windowsforms10.edit."))) and user.IsWindowVisible(h) and user.IsWindowEnabled(h):
+                    edits.append(h)
+                return True
+
+            user.EnumChildWindows(w.HWND(self.handle), collect, 0)
+            if len(edits) > 1:
+                raise ValueError("Multiple text fields. Use Drive and focus the intended field.")
+            if edits:
+                child = edits[0]
         self.check(child)
+        if typing and user.GetWindowLongW(w.HWND(child), -16) & 0x20:
+            name = c.create_unicode_buffer(128)
+            user.GetClassNameW(w.HWND(child), name, len(name))
+            if "edit" in name.value.lower():
+                raise ValueError("Password fields are excluded.")
         return child
 
     def deliver(self, action, mode):
@@ -169,7 +194,7 @@ class Window:
                     self.post(h, down, mask, packed(local))
                     self.post(h, down + 1, 0, packed(local))
             return
-        h = self.keyboard_target()
+        h = self.keyboard_target(typing=op == "type" and not drive)
         if op == "press":
             keys = read_chord(action["keys"])
             if drive:

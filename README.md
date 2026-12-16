@@ -11,7 +11,7 @@ A Windows x64 assistant for spoken or typed tasks. Start with local commands or 
 1. Open Halodive.exe on Windows 10 or 11 x64 with .NET Framework 4.8. The preview is unsigned. It unpacks its embedded Python runtime under %LOCALAPPDATA%\Halodive.
 2. Pick **Scroll down** and select **Preview**. With no window selected this uses a sample 1280 × 720 area. No key or network is needed.
 3. Select an open window, then choose **Background** or **Drive** for real input. Try “type hello” in a blank document. Review each confirmation. Refresh the list if you just opened the app.
-4. Hold **Ctrl + Space** or the microphone button to dictate with an installed Windows recognizer. Release and review before pressing Enter. The hotkey records the pointer position at the start of dictation for clicks.
+4. Hold **Ctrl + Space** or the microphone button to dictate locally. Select your microphone in Settings. A level meter shows incoming sound. Release and review before pressing Enter. The hotkey records the pointer position at the start of dictation for clicks.
 5. Choose Stop or press **Esc twice within a second** to cancel. Decline any open confirmation. Cancellation cannot undo input already sent. The arrow button hides Halodive in the tray. Close the window to quit.
 
 | Mode | Behavior |
@@ -22,6 +22,14 @@ A Windows x64 assistant for spoken or typed tasks. Start with local commands or 
 | Drive | Brings the window forward and uses real mouse or keyboard input. Direct requests can also open Notepad, Calculator, Paint or an HTTP/HTTPS link. |
 
 Offline examples include “page up”, “again” after scrolling, “zoom in”, “next tab”, “press control+f” and “open Notepad”. Quote literal text that sounds like a task.
+
+## Voice and vision options
+
+Run ./install-voice.ps1 in PowerShell to install the optional English Whisper model and whisper.cpp CLI for your Windows account. The script checks both downloads against pinned SHA-256 hashes. Without this package, speech uses Windows dictation. Audio stays in memory on the PC. Review each transcript before submitting it.
+
+- **OpenRouter** defaults to nvidia/nemotron-3.5-super-vl:free. A key is required and free availability varies. There is no automatic paid fallback. If you see a rate limit, wait or select Ollama.
+- **Ollama** defaults to qwen3-vl:2b. Run "ollama pull qwen3-vl:2b" once if the model is missing. Start Ollama and select it in Settings. The saved OpenRouter key stays encrypted when switching to Ollama. To forget it, switch back to OpenRouter, uncheck Remember and save.
+- If the background window has multiple text fields and no focus, select Drive and focus the intended field. Background mode can use a single visible standard Windows edit field when the approval dialog takes focus.
 
 ## Model settings and privacy
 

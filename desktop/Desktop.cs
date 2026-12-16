@@ -23,6 +23,8 @@ namespace Halodive
 public class Preferences
 {
     public string Vendor = "Offline", Model = "", Cipher = "";
+    public string RouterCipher = "";
+    public string Input = "Windows default";
     public bool Speech;
 }
 
@@ -35,12 +37,12 @@ sealed partial class Desktop
     readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
     readonly Dictionary<string, string> models =
         new Dictionary<string, string> { { "Offline", "" },
-                                         { "Ollama", "llama3.2-vision" },
+                                         { "Ollama", "qwen3-vl:2b" },
                                          { "LM Studio", "" },
                                          { "OpenAI", "gpt-4o-mini" },
                                          { "Gemini", "gemini-2.5-flash" },
                                          { "Anthropic", "claude-sonnet-4-5" },
-                                         { "OpenRouter", "openai/gpt-4o-mini" } };
+                                         { "OpenRouter", "nvidia/nemotron-3.5-super-vl:free" } };
     readonly string[] modes = { "Preview", "Guide", "Background", "Drive" };
     readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -50,7 +52,7 @@ sealed partial class Desktop
     TextBox prompt;
     ComboBox targets, providers;
     Button run;
-    SpeechRecognitionEngine ear;
+    Microphone mic;
     SpeechSynthesizer speaker;
     bool talking, fromKey, escDown, closing, finishingVoice;
     long lastEscape = -2000;
@@ -202,8 +204,7 @@ sealed partial class Desktop
             poll.Stop();
             Native.UnregisterHotKey(handle, 21);
             Stop();
-            if (ear != null)
-                ear.Dispose();
+            if (mic != null) mic.Dispose();
             if (speaker != null)
                 speaker.Dispose();
             tray.Visible = false;
@@ -212,6 +213,7 @@ sealed partial class Desktop
         };
         poll.Tick += delegate
         {
+            if(mic!=null)Get<ProgressBar>("Level").Value=mic.Level();
             if (talking && (clock.ElapsedMilliseconds - voiceStart > 30000 || (fromKey && (!Down(32) || !Down(17)))))
                 EndVoice();
             bool esc = Down(27);
@@ -274,6 +276,9 @@ sealed partial class Desktop
         Get<ScrollViewer>("Options").Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (open)
         {
+            Get<ComboBox>("Mic").ItemsSource=Microphone.Devices();
+            Get<ComboBox>("Mic").SelectedItem=prefs.Input;
+            Get<TextBlock>("VoiceHelp").Text=(Microphone.Installed?"Whisper English":"Windows speech recognition")+" runs locally. Hold Ctrl + Space and review the transcript before running.";
             providers.SelectedItem = prefs.Vendor;
             LoadProvider();
         }
@@ -288,7 +293,13 @@ sealed partial class Desktop
         bool same = v == prefs.Vendor;
         Get<TextBox>("Model").Text = same ? prefs.Model : models[v];
         Get<PasswordBox>("Secret").Password = same ? apiKey : "";
-        Get<CheckBox>("Remember").IsChecked = same && prefs.Cipher != "";
+        string remembered = v=="OpenRouter" ? prefs.RouterCipher : "";
+        if (!same && !String.IsNullOrEmpty(remembered)){
+            try { Get<PasswordBox>("Secret").Password=Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                Convert.FromBase64String(remembered),null,DataProtectionScope.CurrentUser)); }
+            catch (CryptographicException) { Status("Re-enter the OpenRouter key."); }
+        }
+        Get<CheckBox>("Remember").IsChecked = same ? !String.IsNullOrEmpty(prefs.Cipher) : !String.IsNullOrEmpty(remembered);
         Get<CheckBox>("Speak").IsChecked = prefs.Speech;
         Get<StackPanel>("Details").Visibility = v == "Offline" ? Visibility.Collapsed : Visibility.Visible;
         Get<StackPanel>("SecretBox").Visibility = Remote(v) ? Visibility.Visible : Visibility.Collapsed;
@@ -315,6 +326,8 @@ sealed partial class Desktop
             if (key != "" && Get<CheckBox>("Remember").IsChecked == true)
                 p.Cipher = Convert.ToBase64String(
                     ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser));
+            p.Input=Get<ComboBox>("Mic").SelectedItem as string ?? "Windows default";
+            p.RouterCipher = v=="OpenRouter" ? "" : prefs.Vendor=="OpenRouter" ? prefs.Cipher : prefs.RouterCipher;
             File.WriteAllText(prefsFile, json.Serialize(p));
             prefs = p;
             apiKey = key;
@@ -342,72 +355,61 @@ sealed partial class Desktop
         }
         return IntPtr.Zero;
     }
-    void StartVoice(bool hotkey)
+    void StartVoice(bool hotkey, Stream wave = null)
     {
         if (talking || finishingVoice || process != null ||
             Get<ScrollViewer>("Options").Visibility == Visibility.Visible)
             return;
-        int[] location = Native.Cursor();
-        Show();
-        if (speaker != null)
-            speaker.SpeakAsyncCancelAll();
-        try
-        {
-            if (ear == null)
-            {
-                var recognizer = SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault();
-                if (recognizer == null)
-                    throw new Exception("Install Windows speech recognition in Language settings.");
-                ear = new SpeechRecognitionEngine(recognizer);
-                ear.LoadGrammar(new DictationGrammar());
-                ear.SpeechRecognized += (s, e) =>
-                    w.Dispatcher.BeginInvoke(new Action(() =>
-                                                        {
-                                                            if (e.Result != null && (talking || finishingVoice))
-                                                                prompt.Text =
-                                                                    (prompt.Text + " " + e.Result.Text).Trim();
-                                                        }));
-                ear.RecognizeCompleted += (s, e) => w.Dispatcher.BeginInvoke(new Action(
-                    () =>
-                    {
-                        if (closing)
-                            return;
-                        ear.SetInputToNull();
-                        talking = finishingVoice = false;
-                        run.IsEnabled = true;
-                        Status(String.IsNullOrWhiteSpace(prompt.Text) ? "No speech detected" : "Review your request");
-                    }));
-            }
-            fromKey = hotkey;
-            voiceStart = clock.ElapsedMilliseconds;
-            ear.SetInputToDefaultAudioDevice();
-            ear.RecognizeAsync(RecognizeMode.Multiple);
-            prompt.Clear();
-            voicePoint = hotkey ? location : null;
-            talking = true;
-            run.IsEnabled = false;
-            Status("Listening on this PC…");
-        }
-        catch (Exception ex)
-        {
-            if (ear != null)
-            {
-                ear.Dispose();
-                ear = null;
-            }
-            Log("Voice unavailable", ex.Message + " Check your microphone and Windows speech settings.");
-        }
+        if(speaker!=null)speaker.SpeakAsyncCancelAll();
+        try{
+            fromKey=hotkey;
+            if(wave==null)mic=new Microphone(prefs.Input);
+            voiceStart=clock.ElapsedMilliseconds;
+            voicePoint=hotkey?Native.Cursor():null;
+            talking=true;
+            run.IsEnabled=false;
+            Get<ProgressBar>("Level").Visibility=Visibility.Visible;
+            Status("Listening…");
+            if(wave!=null)Transcribe(wave);
+            else if(hotkey)Show();
+        }catch(Exception ex){VoiceError(ex);}
     }
-    void EndVoice()
-    {
-        if (!talking)
-            return;
-        talking = false;
-        finishingVoice = true;
-        Status("Transcribing…");
-        ear.RecognizeAsyncStop();
+    void VoiceError(Exception ex){
+        Log("Voice unavailable",ex.Message);
+        Status("Check the microphone in Settings");
+        talking=finishingVoice=false;run.IsEnabled=true;
+        Get<ProgressBar>("Level").Visibility=Visibility.Collapsed;
     }
-
+    void EndVoice(){
+        if(!talking || mic==null)return;
+        try{
+            var clip=mic.Finish();
+            Transcribe(clip);
+        }catch(Exception ex){VoiceError(ex);}
+        finally{mic.Dispose();mic=null;}
+    }
+    async void Transcribe(Stream audio){
+        talking=false;finishingVoice=true;
+        Get<ProgressBar>("Level").Visibility=Visibility.Collapsed;
+        Status("Transcribing locally…");
+        try{
+            using(audio){
+                string words=await Task.Run(()=>{
+                    if(Microphone.Installed)return Microphone.Decode(audio);
+                    using(var recognizer=new SpeechRecognitionEngine(SpeechRecognitionEngine.InstalledRecognizers().First())){
+                        recognizer.LoadGrammar(new DictationGrammar());
+                        recognizer.SetInputToWaveStream(audio);
+                        var result=recognizer.Recognize();
+                        return result==null?"":result.Text;
+                    }
+                });
+                if(closing)return;
+                prompt.Text=words;
+                Status(words.Length==0?"No speech detected":"Review your request");
+            }
+        }catch(Exception ex){VoiceError(ex);}
+        finally{finishingVoice=false;run.IsEnabled=true;}
+    }
     internal async void SmokeTest(string file)
     {
         try

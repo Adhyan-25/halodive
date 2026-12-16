@@ -68,10 +68,13 @@ def next_step(req, image, previous):
                 "image_url": {"url": "data:image/jpeg;base64," + image},
             }
         )
+    if vendor == "Ollama" or (vendor == "OpenRouter" and model == "nvidia/nemotron-3.5-super-vl:free"):
+        body["response_format"] = {"type": "json_object"}
+        body["temperature"] = 0
     request = http.Request(url, json.dumps(body).encode(), headers)
     try:
         opener = http.build_opener(http.ProxyHandler({}), NoRedirect())
-        with opener.open(request, timeout=45) as stream:
+        with opener.open(request, timeout=150 if vendor == "Ollama" else 60) as stream:
             data = json.loads(stream.read(2_000_000))
         reply = (
             data["content"][0]["text"]
@@ -86,6 +89,8 @@ def next_step(req, image, previous):
         )
         return json.loads(reply)
     except HTTPError as ex:
+        if ex.code == 429:
+            raise ValueError(f"{vendor} rate limit reached. Wait or switch to Ollama in Settings.") from None
         raise ValueError(
             f"{vendor} returned HTTP {ex.code}. Check the model, key and usage limits."
         ) from None
