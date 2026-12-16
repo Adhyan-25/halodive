@@ -1,0 +1,468 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Linq;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Speech.Recognition;
+using System.Speech.Synthesis;
+using System.Security.Cryptography;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Web.Script.Serialization;
+using System.Threading.Tasks;
+using Forms = System.Windows.Forms;
+
+namespace Halodive
+{
+public class Preferences
+{
+    public string Vendor = "Offline", Model = "", Cipher = "";
+    public bool Speech;
+}
+
+sealed partial class Desktop
+{
+    readonly Window w;
+    readonly string root;
+    readonly string prefsFile = Path.Combine(Native.Data, "settings.json");
+    readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16000000 };
+    readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
+    readonly Dictionary<string, string> models =
+        new Dictionary<string, string> { { "Offline", "" },
+                                         { "Ollama", "llama3.2-vision" },
+                                         { "LM Studio", "" },
+                                         { "OpenAI", "gpt-4o-mini" },
+                                         { "Gemini", "gemini-2.5-flash" },
+                                         { "Anthropic", "claude-sonnet-4-5" },
+                                         { "OpenRouter", "openai/gpt-4o-mini" } };
+    readonly string[] modes = { "Preview", "Guide", "Background", "Drive" };
+    readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
+    readonly Stopwatch clock = Stopwatch.StartNew();
+    Preferences prefs = new Preferences();
+    string apiKey = "", mode = "Preview";
+    int[] voicePoint;
+    TextBox prompt;
+    ComboBox targets, providers;
+    Button run;
+    SpeechRecognitionEngine ear;
+    SpeechSynthesizer speaker;
+    bool talking, fromKey, escDown, closing, finishingVoice;
+    long lastEscape = -2000;
+    IntPtr handle;
+
+    T Get<T>(string name)
+        where T : class
+    {
+        return (T)w.FindName(name);
+    }
+    Button Btn(string name)
+    {
+        return Get<Button>(name);
+    }
+    void Status(string value)
+    {
+        Get<TextBlock>("Status").Text = value;
+    }
+    static bool Remote(string name)
+    {
+        return name != "Offline" && name != "Ollama" && name != "LM Studio";
+    }
+    void Show()
+    {
+        w.Show();
+        w.WindowState = WindowState.Normal;
+        w.Activate();
+    }
+
+    internal Desktop(Window shell, string path)
+    {
+        w = shell;
+        root = path;
+        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
+        var art =
+            Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+        w.Icon = art;
+        Get<Image>("Logo").Source = art;
+        tray.Icon = icon;
+        tray.Text = "Halodive";
+        tray.MouseClick += (s, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left)
+                Show();
+        };
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("Open Halodive", null, (s, e) => Show());
+        menu.Items.Add("Stop task", null, (s, e) => Stop());
+        menu.Items.Add("Quit", null, (s, e) => w.Close());
+        tray.ContextMenuStrip = menu;
+        Btn("Tray").Click += (s, e) => w.Hide();
+        prompt = Get<TextBox>("Prompt");
+        targets = Get<ComboBox>("Target");
+        providers = Get<ComboBox>("Provider");
+        run = Btn("Run");
+        try
+        {
+            prefs = json.Deserialize<Preferences>(File.ReadAllText(prefsFile));
+            if (!models.ContainsKey(prefs.Vendor))
+                prefs = new Preferences();
+            if (!String.IsNullOrEmpty(prefs.Cipher))
+                apiKey = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(prefs.Cipher), null,
+                                                                         DataProtectionScope.CurrentUser));
+        }
+        catch
+        {
+            prefs = new Preferences();
+        }
+        Get<TextBlock>("Badge").Text = prefs.Vendor;
+        providers.ItemsSource = models.Keys;
+        providers.SelectionChanged += (s, e) => LoadProvider();
+        Btn("Settings").Click += (s, e) => Settings(Get<Grid>("Home").IsVisible == true);
+        Btn("Cancel").Click += (s, e) => Settings(false);
+        Btn("Save").Click += (s, e) => Save();
+        foreach (string item in modes)
+            Get<RadioButton>(item).Checked += (s, e) => UpdateMode();
+        UpdateMode();
+        prompt.TextChanged += (s, e) =>
+        {
+            if (!talking && !finishingVoice)
+                voicePoint = null;
+            Get<TextBlock>("Hint").Visibility = prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        };
+        prompt.PreviewKeyDown += (s, e) =>
+        {
+            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                e.Handled = true;
+                if (process == null && run.IsEnabled)
+                    Begin();
+            }
+        };
+        foreach (var name in new[] { "Scroll", "Notepad", "Zoom" })
+            Btn(name).Click += (s, e) =>
+            {
+                prompt.Text = (string)((Button)s).Content;
+                prompt.Focus();
+                prompt.CaretIndex = prompt.Text.Length;
+            };
+        Btn("Clear").Click += (s, e) =>
+        {
+            var panel = Get<StackPanel>("Log");
+            while (panel.Children.Count > 1)
+                panel.Children.RemoveAt(1);
+            Get<StackPanel>("Examples").Visibility = Visibility.Visible;
+        };
+        Btn("Refresh").Click += (s, e) => Refresh();
+        run.Click += (s, e) =>
+        {
+            if (process != null)
+                Stop();
+            else
+                Begin();
+        };
+        Btn("Talk").PreviewMouseLeftButtonDown += (s, e) =>
+        {
+            Btn("Talk").CaptureMouse();
+            StartVoice(false);
+            e.Handled = true;
+        };
+        Btn("Talk").PreviewMouseLeftButtonUp += (s, e) =>
+        {
+            Btn("Talk").ReleaseMouseCapture();
+            EndVoice();
+            e.Handled = true;
+        };
+        Btn("Talk").LostMouseCapture += (s, e) =>
+        {
+            if (!fromKey)
+                EndVoice();
+        };
+        w.SourceInitialized += delegate
+        {
+            handle = new WindowInteropHelper(w).Handle;
+            HwndSource.FromHwnd(handle).AddHook(OnMessage);
+            if (!Native.RegisterHotKey(handle, 21, 0x4002, 32))
+                Get<TextBlock>("Keys").Text = "Button only";
+            tray.Visible = true;
+            poll.Start();
+            Refresh();
+        };
+        w.Loaded += delegate
+        {
+            prompt.Focus();
+        };
+        w.Closed += delegate
+        {
+            closing = true;
+            poll.Stop();
+            Native.UnregisterHotKey(handle, 21);
+            Stop();
+            if (ear != null)
+                ear.Dispose();
+            if (speaker != null)
+                speaker.Dispose();
+            tray.Visible = false;
+            tray.Dispose();
+            Application.Current.Shutdown();
+        };
+        poll.Tick += delegate
+        {
+            if (talking && (clock.ElapsedMilliseconds - voiceStart > 30000 || (fromKey && (!Down(32) || !Down(17)))))
+                EndVoice();
+            bool esc = Down(27);
+            if (esc && !escDown)
+            {
+                long now = clock.ElapsedMilliseconds;
+                if (speaker != null)
+                    speaker.SpeakAsyncCancelAll();
+                if (now - lastEscape < 1000)
+                    Stop();
+                lastEscape = now;
+            }
+            escDown = esc;
+        };
+    }
+
+    void Refresh()
+    {
+        var old = targets.SelectedItem as Target;
+        var list = new List<Target> { new Target() };
+        foreach (var p in Process.GetProcesses())
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.MainWindowHandle == IntPtr.Zero || p.MainWindowHandle == handle ||
+                        String.IsNullOrWhiteSpace(p.MainWindowTitle))
+                        continue;
+                    list.Add(new Target { Handle = p.MainWindowHandle.ToInt64(), Pid = p.Id, App = p.ProcessName,
+                                          Title = p.ProcessName + "  ·  " + p.MainWindowTitle,
+                                          Started = p.StartTime.ToFileTimeUtc() });
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        }
+        targets.ItemsSource = list;
+        targets.SelectedItem =
+            list.FirstOrDefault(x => old != null && x.Handle == old.Handle && x.Started == old.Started) ?? list[0];
+    }
+    void UpdateMode()
+    {
+        mode = modes.First(m => Get<RadioButton>(m).IsChecked == true);
+        run.Content = mode == "Preview" ? "Preview  ↗" : mode == "Guide" ? "Guide  ↗" : "Run  ↗";
+        Get<TextBlock>("ModeHelp").Text = mode == "Preview" ? "See the next step without clicking or typing."
+                                          : mode == "Guide" ? "Show where to act. You stay in control."
+                                          : mode == "Drive" ? "Use the mouse and keyboard after you approve each step."
+                                                            : "Send input to one window without moving your pointer.";
+    }
+    void Settings(bool open)
+    {
+        if (talking || finishingVoice)
+            return;
+        Get<Grid>("Home").Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        Get<ScrollViewer>("Options").Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+        {
+            providers.SelectedItem = prefs.Vendor;
+            LoadProvider();
+        }
+        else
+            Get<PasswordBox>("Secret").Clear();
+    }
+    void LoadProvider()
+    {
+        var v = providers.SelectedItem as string;
+        if (v == null)
+            return;
+        bool same = v == prefs.Vendor;
+        Get<TextBox>("Model").Text = same ? prefs.Model : models[v];
+        Get<PasswordBox>("Secret").Password = same ? apiKey : "";
+        Get<CheckBox>("Remember").IsChecked = same && prefs.Cipher != "";
+        Get<CheckBox>("Speak").IsChecked = prefs.Speech;
+        Get<StackPanel>("Details").Visibility = v == "Offline" ? Visibility.Collapsed : Visibility.Visible;
+        Get<StackPanel>("SecretBox").Visibility = Remote(v) ? Visibility.Visible : Visibility.Collapsed;
+        Get<TextBlock>("Privacy").Text =
+            v == "Offline" ? "Built-in commands work without a model, screenshots or internet access."
+                           : "For vision requests, Halodive shares the selected window and your task with " + v +
+                                 (Remote(v) ? ". API usage may cost money."
+                                            : (v == "Ollama" ? " at 127.0.0.1:11434." : " at 127.0.0.1:1234.") +
+                                                  " Start the server and load a vision model first.");
+    }
+    void Save()
+    {
+        try
+        {
+            var v = (string)providers.SelectedItem;
+            string key = Remote(v) ? Get<PasswordBox>("Secret").Password.Trim() : "";
+            var p = new Preferences { Vendor = v, Model = Get<TextBox>("Model").Text.Trim(),
+                                      Speech = Get<CheckBox>("Speak").IsChecked == true };
+            if ((v != "Offline" && p.Model == "") || (Remote(v) && key == ""))
+            {
+                Status("Enter the model and required key.");
+                return;
+            }
+            if (key != "" && Get<CheckBox>("Remember").IsChecked == true)
+                p.Cipher = Convert.ToBase64String(
+                    ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser));
+            File.WriteAllText(prefsFile, json.Serialize(p));
+            prefs = p;
+            apiKey = key;
+            Get<TextBlock>("Badge").Text = v;
+            Settings(false);
+            Status("Saved");
+        }
+        catch (Exception ex)
+        {
+            Status(ex.Message);
+        }
+    }
+
+    long voiceStart;
+    static bool Down(int vk)
+    {
+        return (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+    IntPtr OnMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled)
+    {
+        if (msg == 0x312 && wp.ToInt32() == 21)
+        {
+            handled = true;
+            StartVoice(true);
+        }
+        return IntPtr.Zero;
+    }
+    void StartVoice(bool hotkey)
+    {
+        if (talking || finishingVoice || process != null ||
+            Get<ScrollViewer>("Options").Visibility == Visibility.Visible)
+            return;
+        int[] location = Native.Cursor();
+        Show();
+        if (speaker != null)
+            speaker.SpeakAsyncCancelAll();
+        try
+        {
+            if (ear == null)
+            {
+                var recognizer = SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault();
+                if (recognizer == null)
+                    throw new Exception("Install Windows speech recognition in Language settings.");
+                ear = new SpeechRecognitionEngine(recognizer);
+                ear.LoadGrammar(new DictationGrammar());
+                ear.SpeechRecognized += (s, e) =>
+                    w.Dispatcher.BeginInvoke(new Action(() =>
+                                                        {
+                                                            if (e.Result != null && (talking || finishingVoice))
+                                                                prompt.Text =
+                                                                    (prompt.Text + " " + e.Result.Text).Trim();
+                                                        }));
+                ear.RecognizeCompleted += (s, e) => w.Dispatcher.BeginInvoke(new Action(
+                    () =>
+                    {
+                        if (closing)
+                            return;
+                        ear.SetInputToNull();
+                        talking = finishingVoice = false;
+                        run.IsEnabled = true;
+                        Status(String.IsNullOrWhiteSpace(prompt.Text) ? "No speech detected" : "Review your request");
+                    }));
+            }
+            fromKey = hotkey;
+            voiceStart = clock.ElapsedMilliseconds;
+            ear.SetInputToDefaultAudioDevice();
+            ear.RecognizeAsync(RecognizeMode.Multiple);
+            prompt.Clear();
+            voicePoint = hotkey ? location : null;
+            talking = true;
+            run.IsEnabled = false;
+            Status("Listening on this PC…");
+        }
+        catch (Exception ex)
+        {
+            if (ear != null)
+            {
+                ear.Dispose();
+                ear = null;
+            }
+            Log("Voice unavailable", ex.Message + " Check your microphone and Windows speech settings.");
+        }
+    }
+    void EndVoice()
+    {
+        if (!talking)
+            return;
+        talking = false;
+        finishingVoice = true;
+        Status("Transcribing…");
+        ear.RecognizeAsyncStop();
+    }
+
+    internal async void SmokeTest(string file)
+    {
+        try
+        {
+            await Task.Delay(300);
+            w.UpdateLayout();
+            Render(file);
+            var self = Process.GetCurrentProcess();
+            var testWindow =
+                new Target { Handle = handle.ToInt64(), Pid = self.Id, Started = self.StartTime.ToFileTimeUtc() };
+            string frame = await Task.Run(() => Native.Capture(testWindow, 450, 510));
+            if (frame.Length < 6000)
+                throw new Exception("Window capture produced an empty frame.");
+            var recognizer = SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault();
+            if (recognizer != null)
+            {
+                using (var probe = new SpeechRecognitionEngine(recognizer))
+                {
+                    probe.LoadGrammar(new DictationGrammar());
+                }
+            }
+            File.WriteAllText(file + ".test.txt", "JPEG base64 length " + frame.Length + " / recognizer " +
+                                                        (recognizer == null ? "unavailable" : recognizer.Culture.Name));
+            prefs = new Preferences();
+            apiKey = "";
+            prompt.Text = "Scroll down";
+            Begin();
+            for (int i = 0; process != null && i < 150; i++)
+                await Task.Delay(100);
+            var output = Get<StackPanel>("Log").Children.OfType<TextBlock>().Select(
+                t => String.Concat(t.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text)));
+            if (!output.Any(t => t.Contains("Scroll down 360")) || process != null)
+                throw new Exception("Preview failed. " + String.Join(" / ", output));
+            Settings(true);
+            providers.SelectedItem = "Ollama";
+            await Task.Delay(100);
+            Render(file + ".settings.png");
+        }
+        catch (Exception e)
+        {
+            File.WriteAllText(Path.Combine(Native.Data, "diagnostic.txt"), e.ToString());
+            Environment.ExitCode = 1;
+        }
+        finally
+        {
+            w.Close();
+        }
+    }
+    void Render(string file)
+    {
+        var render = new RenderTargetBitmap((int)w.Width, (int)w.Height, 96, 96, PixelFormats.Pbgra32);
+        render.Render(w);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(render));
+        using (var stream = File.Create(file)) png.Save(stream);
+    }
+}
+}

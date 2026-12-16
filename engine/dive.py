@@ -1,0 +1,182 @@
+"""One isolated task. The desktop answers frame and confirmation requests by pipe."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import json
+import re
+
+from grammar import interpret, read_chord, resolve_action
+from planner import ENDPOINTS, next_step
+from windows import Window, app_launch
+
+
+def tell(kind, text, **details):
+    print(json.dumps(dict(kind=kind, text=text, **details)), flush=True)
+
+
+def ask(kind, text, **details):
+    tell(kind, text, **details)
+    answer = json.loads(sys.stdin.buffer.readline())
+    if not answer.get("ok"):
+        raise ValueError(answer.get("error") or "Stopped. No further input sent.")
+    return answer
+
+
+def check(action, size, mode, model=False):
+    if not isinstance(action, dict):
+        raise ValueError("Expected one action.")
+    op = action.get("op")
+    clean = {"op": op}
+    if op in ("click", "point", "scroll"):
+        for index, axis in enumerate("xy"):
+            n = action.get(axis)
+            span = size[index]
+            if type(n) != int or not 0 <= n < (1000 if model else span):
+                raise ValueError("Point outside the selected window.")
+            clean[axis] = round(n * (span - 1) / 999) if model else n
+    if op == "click":
+        button = action.get("button", "left")
+        count = action.get("count", 1)
+        if button not in ("left", "right") or type(count) != int or count not in (1, 2):
+            raise ValueError("Unsupported mouse input.")
+        clean.update(button=button, count=count)
+    elif op == "scroll":
+        dy = action.get("dy")
+        if type(dy) != int or not 1 <= abs(dy) <= 36000:
+            raise ValueError("Invalid scroll distance.")
+        clean.update(dy=dy)
+    elif op == "press":
+        keys = read_chord(action.get("keys", ""))
+        if (
+            not keys
+            or len(keys) > 4
+            or set(keys)
+            in ({"alt", "tab"}, {"control", "escape"}, {"control", "shift", "escape"})
+        ):
+            raise ValueError("Unsupported shortcut.")
+        if len(keys) > 1 and mode == "Background":
+            raise ValueError("Keyboard shortcuts with modifiers need Drive mode.")
+        clean["keys"] = "+".join(keys)
+    elif op in ("done", "point", "type", "open"):
+        text = action.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+            raise ValueError("Missing or oversized text.")
+        if op in ("type", "open") and not text.isprintable():
+            raise ValueError("Only a single line of plain text is allowed.")
+        if op == "open":
+            if model or mode == "Background":
+                raise ValueError(
+                    "Only direct requests can open apps and websites in Drive."
+                )
+            app_launch(text, False)
+        clean.update(text=text)
+    else:
+        raise ValueError("Unsupported action. Nothing was sent.")
+    return clean
+
+
+def describe(a):
+    op = a["op"]
+    if op in ("done", "point"):
+        return a["text"]
+    if op == "press":
+        return "Press " + a["keys"].replace("+", " + ").title()
+    if op in ("open", "type"):
+        return op.title() + " “" + a["text"] + "”"
+    where = f" at ({a['x']}, {a['y']})"
+    if op == "scroll":
+        direction = "down" if a["dy"] > 0 else "up"
+        return f"Scroll {direction} {abs(a['dy'])} px" + where
+    return ("Double " if a["count"] == 2 else "") + a["button"] + " click" + where
+
+
+def run(req):
+    mode, vendor, text = req["mode"], req["provider"], req["text"].strip()
+    if (
+        mode not in ("Preview", "Guide", "Background", "Drive")
+        or not text
+        or len(text) > 4000
+    ):
+        raise ValueError("Invalid task.")
+    window = Window(req)
+    intent = interpret(
+        text, app=req.get("app"), last_scroll=req.get("scroll"), now=req.get("now")
+    )
+    if not intent and vendor not in ENDPOINTS:
+        raise ValueError(
+            "Try “scroll down”, “open Notepad” or “press control+f”. For a screen question, pick a vision model in Settings."
+        )
+    if not window.handle and not (
+        intent and (mode in ("Preview", "Guide") or intent.kind == "open")
+    ):
+        raise ValueError("Choose an open window first.")
+    if mode in ("Drive", "Background") and re.fullmatch(
+        r"cmd|powershell(?:_ise)?|pwsh|windowsterminal|conhost|regedit|mmc|mintty|wsl|bash",
+        req.get("app", ""),
+        re.I,
+    ):
+        raise ValueError("Input into system consoles is disabled.")
+    previous = []
+    for step in range(8):
+        if intent:
+            pointer = window.pointer(req["pointer"]) if window.handle else (640, 360)
+            action = resolve_action(intent, *window.size, pointer)
+        else:
+            window.verify()
+            frame = ask(
+                "frame",
+                "Reading selected window",
+                width=window.size[0],
+                height=window.size[1],
+            )
+            tell("status", "Thinking with " + vendor)
+            action = next_step(req, frame["image"], previous)
+            window.verify()
+        action = check(action, window.size, mode, not intent)
+        op, label = action["op"], describe(action)
+        if op == "done":
+            tell("reply", label)
+            return
+        if op == "point" or mode in ("Preview", "Guide"):
+            if mode == "Guide" and "x" in action and window.handle:
+                tell(
+                    "point",
+                    label,
+                    x=window.origin[0] + action["x"],
+                    y=window.origin[1] + action["y"],
+                )
+            else:
+                tell("preview", label)
+        else:
+            if action in previous:
+                raise ValueError("Stopped before repeating a previous action.")
+            ask("confirm", label, focus=mode == "Drive" and op != "open")
+            if op == "open":
+                app_launch(action["text"], True)
+            else:
+                window.deliver(action, mode)
+            tell("step", label)
+        if op == "scroll":
+            tell("scroll", "", dy=action["dy"])
+        if intent or mode in ("Preview", "Guide") or op == "point":
+            return
+        previous.append(action)
+        import time
+
+        time.sleep(0.65)
+    raise ValueError("Stopped at the eight-step limit.")
+
+
+if __name__ == "__main__":
+    try:
+        run(json.loads(sys.stdin.buffer.readline()))
+        tell("done", "Finished")
+    except (ValueError, OSError) as exc:
+        tell("error", str(exc))
+        sys.exit(1)
+    except Exception as exc:
+        tell("error", f"Could not complete the task ({type(exc).__name__}).")
+        sys.exit(1)
