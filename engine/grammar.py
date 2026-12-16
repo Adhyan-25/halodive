@@ -203,6 +203,8 @@ def interpret(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    request = re.sub(r"^(?:launch|start|open up)\s+", "open ", request, flags=re.I)
+    request = re.sub(r"^open\s*,\s*", "open ", request, flags=re.I)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _literal(rest)
@@ -252,7 +254,8 @@ def interpret(
         return Request("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip().rstrip("?,")
+        name = _literal(name) or name
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (

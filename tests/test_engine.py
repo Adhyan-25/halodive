@@ -12,12 +12,172 @@ from ctypes import wintypes as w
 from unittest.mock import patch
 
 import dive
+import launcher
 from grammar import interpret, resolve_action
 from packets import INPUT, desktop_units
 from windows import Window, user
 
 
 class Commands(unittest.TestCase):
+    def test_spoken_browser_launch(self):
+        for phrase in [
+            "Open Chrome.",
+            "open google chrome",
+            "Launch Chrome!",
+            "please start chrome",
+            "open chrome browser",
+            "Open, Chrome.",
+        ]:
+            with (
+                patch("launcher.resolve_app", return_value=Path("chrome.exe")),
+                patch("launcher.subprocess.Popen") as popen,
+                patch("dive.ask") as ask,
+                patch("dive.tell"),
+                patch("dive.next_step") as plan,
+            ):
+                popen.return_value.wait.return_value = 0
+                dive.run(
+                    dict(
+                        text=phrase,
+                        spoken=True,
+                        mode="Background",
+                        provider="Offline",
+                        hwnd=999,
+                        pid=999,
+                        app="cmd",
+                    )
+                )
+                self.assertEqual(popen.call_args.args[0], ["chrome.exe"])
+                ask.assert_not_called()
+                plan.assert_not_called()
+
+    def test_launch_modes(self):
+        for mode in ("Preview", "Guide"):
+            with (
+                patch("launcher.resolve_app", return_value=Path("chrome.exe")),
+                patch("launcher.subprocess.Popen") as start,
+                patch("dive.tell") as log,
+            ):
+                dive.run(
+                    dict(mode=mode, provider="Offline", spoken=True, text="open chrome")
+                )
+                log.assert_called_with("preview", "Open chrome")
+                start.assert_not_called()
+        with (
+            patch("dive.ask", side_effect=ValueError("declined")),
+            patch("launcher.subprocess.Popen") as start,
+            patch("launcher.resolve_app", return_value=Path("chrome.exe")),
+        ):
+            for phrase in ("open Chrome", "open Chrome and search for pianos"):
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    dive.run(
+                        dict(
+                            mode="Background",
+                            provider="Offline",
+                            spoken=False,
+                            text=phrase,
+                        )
+                    )
+            start.assert_not_called()
+
+    def test_launch_scope(self):
+        for name in (
+            "cmd",
+            "chrome --profile-directory=x",
+            "file:///x",
+            "javascript:abc",
+            "powershell.exe",
+            "notepad.exe /c",
+        ):
+            with self.assertRaises(ValueError):
+                launcher.app_launch(name, False)
+        with self.assertRaises(ValueError):
+            dive.check(dict(op="open", text="chrome"), (400, 300), "Drive", True)
+        with patch("launcher.candidates", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "could not find"):
+                launcher.resolve_app("chrome")
+
+    def test_browser_handoff(self):
+        self.assertEqual(
+            launcher.launch_request("Open Chrome and go to example dot com."),
+            ("chrome", "https://example.com", "", False),
+        )
+        self.assertEqual(
+            launcher.launch_request("Open Chrome and search for red cars")[1],
+            "https://www.google.com/search?q=red+cars",
+        )
+        self.assertEqual(
+            launcher.launch_request("Switch to Notepad and type hello"),
+            ("notepad", None, "type hello", True),
+        )
+        with (
+            patch.object(dive, "Window") as window,
+            patch(
+                "dive.ask", side_effect=[dict(hwnd=22, pid=12, pointer=[1, 2]), {}]
+            ) as ask,
+            patch("dive.tell"),
+        ):
+            window.return_value.size = (800, 400)
+            window.return_value.pointer.return_value = (1, 2)
+            dive.run(
+                dict(
+                    text="switch to notepad and type hello",
+                    mode="Background",
+                    provider="Offline",
+                    spoken=True,
+                )
+            )
+            self.assertEqual(window.call_args.args[0]["hwnd"], 22)
+            self.assertEqual(
+                [c.args[0] for c in ask.call_args_list], ["switch", "confirm"]
+            )
+            window.return_value.deliver.assert_called_once_with(
+                dict(op="type", text="hello"), "Background"
+            )
+
+    def test_annotations(self):
+        for op in ("highlight", "arrow"):
+            action = dict(op=op, x=0, y=0, x2=999, y2=999, text="Here")
+            result = dive.check(action, (800, 600), "Guide", True)
+            self.assertEqual((result["x2"], result["y2"]), (799, 599))
+            with self.assertRaises(ValueError):
+                dive.check(dict(action, x2=1000), (800, 600), "Guide", True)
+
+    def test_shortcut_approval(self):
+        args = dict(
+            text="next tab",
+            spoken=True,
+            hwnd=333,
+            mode="Background",
+            provider="Offline",
+            pointer=[5, 6],
+        )
+        with (
+            patch.object(dive, "Window") as window,
+            patch("dive.ask", side_effect=ValueError("declined")) as ask,
+            patch("dive.tell"),
+        ):
+            window.return_value.size = (500, 300)
+            window.return_value.pointer.return_value = (5, 6)
+            with self.assertRaisesRegex(ValueError, "declined"):
+                dive.run(args)
+            self.assertTrue(ask.call_args.kwargs["focus"])
+            window.return_value.deliver.assert_not_called()
+            ask.side_effect = None
+            dive.run(args)
+            window.return_value.deliver.assert_called_once_with(
+                dict(op="press", keys="control+tab"), "Drive"
+            )
+
+    def test_drag_bounds(self):
+        action = dict(op="drag", x=0, y=0, x2=999, y2=999)
+        checked = dive.check(action, (800, 600), "Drive", True)
+        self.assertEqual((checked["x2"], checked["y2"]), (799, 599))
+        with self.assertRaises(ValueError):
+            dive.check(action, (800, 600), "Background", True)
+        with self.assertRaises(ValueError):
+            dive.check(dict(action, x2=-1), (800, 600), "Drive", True)
+
     def test_phrases(self):
         for phrase, verb in [
             ("hey halodive, scroll down", "scroll"),
@@ -79,14 +239,21 @@ class Commands(unittest.TestCase):
             dive.run(dict(text="type hello", mode="Background", provider="Offline"))
 
     def test_spoken_scroll_only(self):
-        req = dict(mode="Background", provider="Offline", spoken=True, hwnd=25, pointer=[1,2])
-        with patch.object(dive, "Window") as window, patch("dive.ask") as ask, patch("dive.tell"):
+        req = dict(
+            mode="Background", provider="Offline", spoken=True, hwnd=25, pointer=[1, 2]
+        )
+        with (
+            patch.object(dive, "Window") as window,
+            patch("dive.ask") as ask,
+            patch("dive.tell"),
+        ):
             window.return_value.size = (500, 300)
             window.return_value.pointer.return_value = (1, 2)
             dive.run(dict(req, text="Scroll down."))
             ask.assert_not_called()
             window.return_value.deliver.assert_called_once_with(
-                dict(op="scroll", x=1, y=2, dy=360), "Background")
+                dict(op="scroll", x=1, y=2, dy=360), "Background"
+            )
             dive.run(dict(req, text="Type hello"))
             dive.run(dict(req, text="Scroll down", spoken=False))
             dive.run(dict(req, text="Scroll down", mode="Drive"))

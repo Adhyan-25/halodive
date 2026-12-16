@@ -40,6 +40,7 @@
   <DockPanel Margin="0,0,0,17">
    <Button Name="Settings" DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Content="&#xE713;" FontSize="17" ToolTip="Settings" AutomationProperties.Name="Settings"/>
    <Button Name="Tray" DockPanel.Dock="Right" Margin="0,0,7,0" FontFamily="Segoe MDL2 Assets" Content="&#xE74B;" FontSize="16" ToolTip="Hide in system tray" AutomationProperties.Name="Hide in tray"/>
+   <Button Name="Session" DockPanel.Dock="Right" Margin="0,0,7,0" FontSize="12" Content="Hands-free" ToolTip="Listen locally for up to five minutes. Say stop listening or press Esc twice to end."/>
    <Image Name="Logo" Width="36" Height="36"/>
    <TextBlock Text="Halodive" FontSize="23" FontWeight="SemiBold" Margin="10,0,0,1" VerticalAlignment="Center"/>
    <Border HorizontalAlignment="Left" CornerRadius="10" Background="#EAE6FF" Padding="9,3" Margin="12,0,0,0" VerticalAlignment="Center">
@@ -56,7 +57,7 @@
      </Grid>
      <DockPanel Height="38">
       <Button Name="Run" DockPanel.Dock="Right" Background="#6046D8" Foreground="White" Content="Preview  ↗" MinWidth="104"/>
-      <Button Name="Talk" Padding="10,6" ToolTip="Hold to speak using Windows speech recognition">
+      <Button Name="Talk" Padding="10,6" ToolTip="Hold to speak using local speech recognition">
        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" VerticalAlignment="Center"/><TextBlock Text="Hold to talk" Margin="7,0,0,0"/></StackPanel>
       </Button>
       <TextBlock Name="Keys" FontSize="12" Text="Ctrl + Space" Margin="10,0,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
@@ -91,7 +92,7 @@
         <TextBlock Text="Try an offline command" Foreground="{StaticResource Muted}" Margin="0,5,0,9"/>
         <WrapPanel>
          <Button Name="Scroll" Content="Scroll down" Margin="0,0,6,6" FontSize="13"/>
-         <Button Name="Notepad" Content="Open Notepad" Margin="0,0,6,6" FontSize="13"/>
+         <Button Name="Notepad" Content="Open Chrome" Margin="0,0,6,6" FontSize="13"/>
          <Button Name="Zoom" Content="Zoom in" Margin="0,0,6,6" FontSize="13"/>
         </WrapPanel>
         <TextBlock Text="Choose a vision model in Settings to ask about a window." FontSize="13" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>

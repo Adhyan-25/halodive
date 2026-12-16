@@ -257,6 +257,21 @@ class DrivePackets:
                 )
         self._inject_batch(packets)
 
+    def pointer_path(self, path, drag):
+        # Submit one batch so cancellation between waypoints cannot strand a held button.
+        records = self._move_records(*path[0])
+        if drag:
+            records.append(pointer_record(MOUSEEVENTF_LEFTDOWN))
+            for point in path[1:]:
+                records.extend(self._move_records(*point))
+            records.append(pointer_record(MOUSEEVENTF_LEFTUP))
+        try:
+            self._inject_batch(records)
+        except OSError:
+            if drag:
+                self._inject_batch([pointer_record(MOUSEEVENTF_LEFTUP)])
+            raise
+
     def chord_packet(self, keys):
         codes = [VIRTUAL_KEYS[k] for k in keys]
         self._inject_batch(

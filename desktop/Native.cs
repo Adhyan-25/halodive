@@ -23,7 +23,7 @@ using Ink = System.Windows.Media;
 using Point = System.Drawing.Point;
 
 [assembly:AssemblyTitle("Halodive")]
-[assembly:AssemblyVersion("0.1.3.0")]
+[assembly:AssemblyVersion("0.2.0.0")]
 
 namespace Halodive
 {
@@ -55,22 +55,34 @@ static class Native
     internal static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]
     internal static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern int GetWindowText(IntPtr h,StringBuilder text,int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr h, StringBuilder text, int length);
     internal static Target Foreground()
     {
-        var h=GetForegroundWindow();
+        var h = GetForegroundWindow();
         uint pid;
-        if(h==IntPtr.Zero || GetWindowThreadProcessId(h,out pid)==0 || pid==Process.GetCurrentProcess().Id)
+        if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out pid) == 0 || pid == Process.GetCurrentProcess().Id)
             return null;
-        try {
-            using(var p=Process.GetProcessById((int)pid)){
-                var title=new StringBuilder(512);
-                if(GetWindowText(h,title,title.Capacity)==0)return null;
-                return new Target{Handle=h.ToInt64(),Pid=p.Id,Started=p.StartTime.ToFileTimeUtc(),
-                    App=p.ProcessName,Title=p.ProcessName+"  ·  "+title};
+        try
+        {
+            using (var p = Process.GetProcessById((int)pid))
+            {
+                var title = new StringBuilder(512);
+                if (GetWindowText(h, title, title.Capacity) == 0)
+                    return null;
+                return new Target { Handle = h.ToInt64(), Pid = p.Id, Started = p.StartTime.ToFileTimeUtc(),
+                                    App = p.ProcessName, Title = p.ProcessName + "  ·  " + title };
             }
-        }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+        }
+        catch (ArgumentException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
         return null;
     }
     [DllImport("user32.dll")]
@@ -123,38 +135,170 @@ static class Native
             }
         }
     }
-    internal static void Mark(int x, int y)
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    internal static async Task<Target> SwitchWindow(string name, bool wait, Func<bool> cancelled)
     {
-        var marker = new Window { WindowStyle = WindowStyle.None,
-                                  AllowsTransparency = true,
-                                  Background = Ink.Brushes.Transparent,
-                                  Topmost = true,
-                                  ShowActivated = false,
-                                  ShowInTaskbar = false,
-                                  Width = 54,
-                                  Height = 54,
-                                  IsHitTestVisible = false,
-                                  ResizeMode = ResizeMode.NoResize };
-        marker.Content =
-            new System.Windows.Shapes.Ellipse { Stroke = Ink.Brushes.MediumPurple, StrokeThickness = 5,
-                                                Fill = new Ink.SolidColorBrush(Ink.Color.FromArgb(40, 90, 50, 230)) };
-        marker.SourceInitialized += delegate
+        for (int i = 0; i < (wait ? 40 : 1); i++)
         {
-            var matrix = PresentationSource.FromVisual(marker).CompositionTarget.TransformFromDevice;
-            var at = matrix.Transform(new System.Windows.Point(x, y));
-            marker.Left = at.X - 27;
-            marker.Top = at.Y - 27;
+            if (cancelled())
+                throw new OperationCanceledException();
+            var current = Foreground();
+            if (current != null && String.Equals(current.App, name, StringComparison.OrdinalIgnoreCase))
+                return current;
+            var matches = new System.Collections.Generic.List<Target>();
+            foreach (var p in Process.GetProcessesByName(name))
+            {
+                using (p)
+                try
+                {
+                    var h = p.MainWindowHandle;
+                    if (h == IntPtr.Zero)
+                        continue;
+                    matches.Add(new Target { Handle = h.ToInt64(), Pid = p.Id, App = p.ProcessName,
+                                             Started = p.StartTime.ToFileTimeUtc(),
+                                             Title = p.ProcessName + "  ·  " + p.MainWindowTitle });
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+            if (matches.Count == 1 && (!wait || i >= 6))
+            {
+                var t = matches[0];
+                t.Validate();
+                IntPtr h = new IntPtr(t.Handle);
+                if (IsIconic(h))
+                {
+                    ShowWindowAsync(h, 9);
+                    await Task.Delay(150);
+                }
+                if (cancelled())
+                    throw new OperationCanceledException();
+                SetForegroundWindow(h);
+                await Task.Delay(180);
+                t.Validate();
+                if (GetForegroundWindow() == h)
+                    return t;
+                throw new Exception("Windows prevented switching to " + name + ". Select it in Window and try again.");
+            }
+            if (!wait)
+                break;
+            await Task.Delay(150);
+        }
+        throw new Exception("Could not identify one active " + name + " window. Select the window and retry.");
+    }
+
+    static Window marker;
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll")]
+    static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+    internal static void ClearMark()
+    {
+        if (marker != null)
+        {
+            marker.Close();
+            marker = null;
+        }
+    }
+    internal static void Mark(int x, int y, int x2, int y2, string shape, string label)
+    {
+        ClearMark();
+        bool arrow = shape == "arrow", box = shape == "highlight";
+        if (!arrow && !box)
+        {
+            x -= 24;
+            y -= 24;
+            x2 = x + 48;
+            y2 = y + 48;
+        }
+        int left = Math.Min(x, x2), top = Math.Min(y, y2);
+        var screen = Forms.Screen.FromPoint(new Point(x, y)).WorkingArea;
+        var overlay = new Window { WindowStyle = WindowStyle.None,
+                                   AllowsTransparency = true,
+                                   Background = Ink.Brushes.Transparent,
+                                   Topmost = true,
+                                   ShowActivated = false,
+                                   ShowInTaskbar = false,
+                                   IsHitTestVisible = false,
+                                   ResizeMode = ResizeMode.NoResize,
+                                   WindowStartupLocation = WindowStartupLocation.Manual,
+                                   Left = screen.Left,
+                                   Top = screen.Top };
+        marker = overlay;
+        var canvas = new Canvas();
+        overlay.Content = canvas;
+        overlay.SourceInitialized += delegate
+        {
+            var h = new WindowInteropHelper(overlay).Handle;
+            SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x08000000);
+            var matrix = PresentationSource.FromVisual(overlay).CompositionTarget.TransformFromDevice;
+            double scale = matrix.M11;
+            overlay.Left = screen.Left * scale;
+            overlay.Top = screen.Top * scale;
+            overlay.Width = screen.Width * scale;
+            overlay.Height = screen.Height * scale;
+            double l = (left - screen.Left) * scale, t = (top - screen.Top) * scale;
+            double width = Math.Max(6, Math.Abs(x2 - x) * scale), height = Math.Max(6, Math.Abs(y2 - y) * scale);
+            var purple = new Ink.SolidColorBrush(Ink.Color.FromRgb(117, 78, 250));
+            if (arrow)
+            {
+                double a = (x - screen.Left) * scale, b = (y - screen.Top) * scale, c = (x2 - screen.Left) * scale,
+                       d = (y2 - screen.Top) * scale;
+                double theta = Math.Atan2(d - b, c - a);
+                var line = new System.Windows.Shapes.Polyline { Stroke = purple, StrokeThickness = 5,
+                                                                StrokeLineJoin = Ink.PenLineJoin.Round };
+                line.Points.Add(new System.Windows.Point(a, b));
+                line.Points.Add(new System.Windows.Point(c, d));
+                foreach (var delta in new[] { -0.5, 0.5 })
+                {
+                    line.Points.Add(
+                        new System.Windows.Point(c - 18 * Math.Cos(theta + delta), d - 18 * Math.Sin(theta + delta)));
+                    line.Points.Add(new System.Windows.Point(c, d));
+                }
+                canvas.Children.Add(line);
+            }
+            else
+            {
+                var ring = new Border { Width = width,
+                                        Height = height,
+                                        BorderBrush = purple,
+                                        BorderThickness = new Thickness(4),
+                                        CornerRadius = new CornerRadius(box ? 6 : 30),
+                                        Background = new Ink.SolidColorBrush(Ink.Color.FromArgb(32, 117, 78, 250)) };
+                Canvas.SetLeft(ring, l);
+                Canvas.SetTop(ring, t);
+                canvas.Children.Add(ring);
+            }
+            var tag = new Border { MaxWidth = 320, Background = new Ink.SolidColorBrush(Ink.Color.FromRgb(39, 31, 74)),
+                                   CornerRadius = new CornerRadius(9), Padding = new Thickness(13, 9, 13, 9),
+                                   Child = new TextBlock { Text = label.Length > 200 ? label.Substring(0, 197) + "…"
+                                                                                     : label,
+                                                           TextWrapping = TextWrapping.Wrap, FontSize = 15,
+                                                           Foreground = Ink.Brushes.White } };
+            tag.Measure(new System.Windows.Size(320, Double.PositiveInfinity));
+            Canvas.SetLeft(tag, Math.Max(8, Math.Min(l, overlay.Width - tag.DesiredSize.Width - 8)));
+            Canvas.SetTop(tag, t + height + tag.DesiredSize.Height + 15 < overlay.Height
+                                   ? t + height + 9
+                                   : Math.Max(5, t - tag.DesiredSize.Height - 10));
+            canvas.Children.Add(tag);
         };
-        marker.Show();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        overlay.Show();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         timer.Tick += delegate
         {
             timer.Stop();
-            marker.Close();
+            if (marker == overlay)
+                ClearMark();
         };
         timer.Start();
     }
-
     internal static readonly string Data =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Halodive");
     internal static Stream Resource(string name)

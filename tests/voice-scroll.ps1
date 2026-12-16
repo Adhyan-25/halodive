@@ -5,6 +5,6 @@ if($LASTEXITCODE){throw "compile failed"}
 
 Push-Location "$PSScriptRoot\..\dist"
 try {
-    & "$PSScriptRoot\..\build\VoiceScroll.exe"
+    & "$PSScriptRoot\..\build\VoiceScroll.exe" @args
     if ($LASTEXITCODE) { throw "Speech-to-scroll test failed." }
 } finally { Pop-Location }

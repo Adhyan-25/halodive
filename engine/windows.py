@@ -2,13 +2,9 @@
 
 import ctypes as c
 import math
-import os
-import subprocess
 import time
 from ctypes import wintypes as w
-from pathlib import Path
 
-from addresses import reject_address
 from grammar import read_chord
 from packets import VIRTUAL_KEYS, DrivePackets
 
@@ -46,24 +42,6 @@ class ThreadWindows(c.Structure):
         ("caret", w.HWND),
         ("rect", w.RECT),
     ]
-
-
-def app_launch(name, execute):
-    apps = {"notepad": "notepad.exe", "calculator": "calc.exe", "paint": "mspaint.exe"}
-    key = name.casefold()
-    if key in apps:
-        if execute:
-            subprocess.Popen(
-                [str(Path(os.environ["SystemRoot"]) / "System32" / apps[key])],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-    elif name.startswith(("https://", "http://")) and not reject_address(name):
-        if execute:
-            os.startfile(name)
-    else:
-        raise ValueError("Use Notepad, Calculator, Paint or an HTTP/HTTPS website.")
 
 
 class Window:
@@ -139,13 +117,22 @@ class Window:
                 name = c.create_unicode_buffer(128)
                 user.GetClassNameW(w.HWND(h), name, len(name))
                 control = name.value.lower()
-                if (control == "edit" or control.startswith(("richedit", "windowsforms10.edit."))) and user.IsWindowVisible(h) and user.IsWindowEnabled(h):
+                if (
+                    (
+                        control == "edit"
+                        or control.startswith(("richedit", "windowsforms10.edit."))
+                    )
+                    and user.IsWindowVisible(h)
+                    and user.IsWindowEnabled(h)
+                ):
                     edits.append(h)
                 return True
 
             user.EnumChildWindows(w.HWND(self.handle), collect, 0)
             if len(edits) > 1:
-                raise ValueError("Multiple text fields. Use Drive and focus the intended field.")
+                raise ValueError(
+                    "Multiple text fields. Use Drive and focus the intended field."
+                )
             if edits:
                 child = edits[0]
         self.check(child)
@@ -167,6 +154,23 @@ class Window:
                 user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 16, 17, 18, 91, 92)
             ):
                 raise ValueError("Release held buttons and modifiers.")
+        if op in ("drag", "move"):
+            if not drive:
+                raise ValueError("Pointer input requires Drive.")
+            x, y = action["x"], action["y"]
+            dx = action.get("x2", x) - x
+            dy = action.get("y2", y) - y
+            count = 32 if op == "drag" else 1
+            path = []
+            for i in range(count + 1):
+                point = (
+                    self.origin[0] + x + round(dx * i / count),
+                    self.origin[1] + y + round(dy * i / count),
+                )
+                self.check(user.WindowFromPoint(w.POINT(*point)))
+                path.append(point)
+            DrivePackets().pointer_path(path, op == "drag")
+            return
         if op in ("click", "scroll"):
             point = (self.origin[0] + action["x"], self.origin[1] + action["y"])
             wheel = (

@@ -48,18 +48,30 @@ class VoiceScroll
     {
         using (var stream = new MemoryStream()) using (var s = new SpeechSynthesizer())
         {
-            s.SetOutputToAudioStream(stream,new System.Speech.AudioFormat.SpeechAudioFormatInfo(
-                16000,System.Speech.AudioFormat.AudioBitsPerSample.Sixteen,
-                System.Speech.AudioFormat.AudioChannel.Mono));
+            s.SetOutputToAudioStream(stream, new System.Speech.AudioFormat.SpeechAudioFormatInfo(
+                                                 16000, System.Speech.AudioFormat.AudioBitsPerSample.Sixteen,
+                                                 System.Speech.AudioFormat.AudioChannel.Mono));
             s.Speak(words);
             s.SetOutputToNull();
             stream.Position = 0;
             // Simulate holding the microphone button. Don't release until after
             // verifying the first visible line changed.
             Call("StartVoice", false, stream);
+            if (words == "Stop listening")
+            {
+                dt.GetField("listenUntil", flags).SetValue(d, long.MaxValue);
+                dt.GetField("handsFree", flags).SetValue(d, true);
+            }
             for (int i = 0; i < 120 && ((bool)Field("talking") || (bool)Field("finishingVoice")); i++)
                 await Task.Delay(100);
             var txt = ((TextBox)w.FindName("Prompt")).Text;
+            if (words == "Stop listening")
+            {
+                if ((bool)Field("handsFree") || Field("process") != null)
+                    throw new Exception("Hands-free stop was not recognized");
+                Note("Hands-free stopped");
+                return;
+            }
             Note("Dictated " + txt);
             if (!txt.TrimEnd((char)46).Equals(words, StringComparison.OrdinalIgnoreCase))
                 throw new Exception("Speech recognition failed " + Log());
@@ -102,6 +114,22 @@ class VoiceScroll
                 pref.GetType().GetField("Vendor").SetValue(pref, "Offline");
                 pref.GetType().GetField("Speech").SetValue(pref, false);
                 dt.GetField("apiKey", flags).SetValue(d, "");
+                if (args.Contains("--chrome"))
+                {
+                    await Voice("Open Chrome");
+                    await Run("Launched");
+                    for (int i = 0; i < 100; i++)
+                    {
+                        if (Process.GetProcessesByName("chrome").Any(z => z.MainWindowHandle != IntPtr.Zero &&
+                                                                          z.Responding))
+                        {
+                            Note("PASS Chrome has a responsive window");
+                            return;
+                        }
+                        await Task.Delay(120);
+                    }
+                    throw new Exception("No visible Chrome window");
+                }
                 IntPtr edit = IntPtr.Zero, form = IntPtr.Zero;
                 var thread = new System.Threading.Thread(
                     () =>
@@ -164,10 +192,11 @@ class VoiceScroll
                     throw new Exception("Scroll did not move");
                 Call("EndVoice");
                 await Task.Delay(700);
-                var released=SendMessage(edit, 0xce, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                var released = SendMessage(edit, 0xce, IntPtr.Zero, IntPtr.Zero).ToInt32();
                 Note("After release " + released);
-                if(released!=after || Field("process")!=null || (bool)Field("finishingVoice"))
+                if (released != after || Field("process") != null || (bool)Field("finishingVoice"))
                     throw new Exception("Second dispatch on release");
+                await Voice("Stop listening");
                 Note("PASS");
             }
             catch (Exception ex)
