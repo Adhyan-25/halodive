@@ -55,6 +55,8 @@ sealed partial class Desktop
     ComboBox targets, providers;
     Button run;
     Microphone mic;
+    SpeechRecognitionEngine quickSpeech;
+    Grammar scrollPhrases;
     SpeechSynthesizer speaker;
     bool talking, fromKey, escDown, closing, finishingVoice;
     long lastEscape = -2000;
@@ -207,6 +209,7 @@ sealed partial class Desktop
             Native.UnregisterHotKey(handle, 21);
             Stop();
             if (mic != null) mic.Dispose();
+            if (quickSpeech != null && !finishingVoice) quickSpeech.Dispose();
             if (speaker != null)
                 speaker.Dispose();
             tray.Visible = false;
@@ -218,7 +221,7 @@ sealed partial class Desktop
             if(!talking && !finishingVoice && process==null && !w.IsActive && Native.GetForegroundWindow()!=handle && Native.GetForegroundWindow().ToInt64()!=(recentWindow==null?0:recentWindow.Handle))
                 recentWindow=Native.Foreground();
             if(mic!=null)Get<ProgressBar>("Level").Value=mic.Level();
-            if (talking && (clock.ElapsedMilliseconds - voiceStart > 30000 || (fromKey && (!Down(32) || !Down(17)))))
+            if (talking && ((mic!=null && mic.PhraseEnded) || clock.ElapsedMilliseconds - voiceStart > 30000 || (fromKey && (!Down(32) || !Down(17)))))
                 EndVoice();
             bool esc = Down(27);
             if (esc && !escDown)
@@ -270,7 +273,7 @@ sealed partial class Desktop
         Get<TextBlock>("ModeHelp").Text = mode == "Preview" ? "See the next step without clicking or typing."
                                           : mode == "Guide" ? "Show where to act. You stay in control."
                                           : mode == "Drive" ? "Use the mouse and keyboard after you approve each step."
-                                                            : "Hold Ctrl + Space in the app to scroll on release. Other actions ask first.";
+                                                            : "Hold Ctrl + Space and say “scroll down”. Pause briefly to scroll.";
     }
     void Settings(bool open)
     {
@@ -282,7 +285,7 @@ sealed partial class Desktop
         {
             Get<ComboBox>("Mic").ItemsSource=Microphone.Devices();
             Get<ComboBox>("Mic").SelectedItem=prefs.Input;
-            Get<TextBlock>("VoiceHelp").Text=(Microphone.Installed?"Whisper English":"Windows speech recognition")+" runs locally. Release to submit. Use Preview to see steps without acting.";
+            Get<TextBlock>("VoiceHelp").Text=(Microphone.Installed?"Whisper English":"Windows speech recognition")+" runs locally. A short pause or key release submits one command. Use Preview to see steps without acting.";
             providers.SelectedItem = prefs.Vendor;
             LoadProvider();
         }
@@ -359,7 +362,7 @@ sealed partial class Desktop
         }
         return IntPtr.Zero;
     }
-    void StartVoice(bool hotkey, Stream wave = null)
+    void StartVoice(bool hotkey, Stream pcm = null)
     {
         if (talking || finishingVoice || process != null ||
             Get<ScrollViewer>("Options").Visibility == Visibility.Visible)
@@ -371,14 +374,13 @@ sealed partial class Desktop
             spokenTarget=targets.SelectedItem as Target;
             if(spokenTarget==null || spokenTarget.Handle==0)
                 spokenTarget=Native.Foreground() ?? (w.IsActive?recentWindow:null) ?? new Target();
-            if(wave==null)mic=new Microphone(prefs.Input);
+            mic=pcm==null?new Microphone(prefs.Input):new Microphone(pcm);
             voiceStart=clock.ElapsedMilliseconds;
             voicePoint=hotkey?Native.Cursor():null;
             talking=true;
             run.IsEnabled=false;
             Get<ProgressBar>("Level").Visibility=Visibility.Visible;
             Status("Listening…");
-            if(wave!=null)Transcribe(wave);
         }catch(Exception ex){VoiceError(ex);}
     }
     void VoiceError(Exception ex){
@@ -395,24 +397,61 @@ sealed partial class Desktop
         }catch(Exception ex){VoiceError(ex);}
         finally{mic.Dispose();mic=null;}
     }
+    string RecognizeCommand(Stream audio)
+    {
+        // Keep free dictation in competition with the short grammar so longer
+        // phrases ("scroll down two pages") don't become a one-notch match.
+        if (audio.Length <= 112044 && mode=="Background")
+        {
+            try
+            {
+                if (quickSpeech==null)
+                {
+                    var english=SpeechRecognitionEngine.InstalledRecognizers()
+                        .FirstOrDefault(r=>r.Culture.TwoLetterISOLanguageName=="en");
+                    if(english!=null)
+                    {
+                        quickSpeech=new SpeechRecognitionEngine(english);
+                        var phrases=new GrammarBuilder{Culture=english.Culture};
+                        phrases.Append(new Choices("scroll down","scroll up","page down","page up",
+                            "scroll down a bit","scroll up a bit"));
+                        scrollPhrases=new Grammar(phrases);
+                        quickSpeech.LoadGrammar(scrollPhrases);
+                        quickSpeech.LoadGrammar(new DictationGrammar());
+                    }
+                }
+                if(quickSpeech!=null)
+                {
+                    quickSpeech.SetInputToWaveStream(audio);
+                    var result=quickSpeech.Recognize();
+                    quickSpeech.SetInputToNull();
+                    if(result!=null && result.Grammar==scrollPhrases && result.Confidence>=0.70)
+                        return result.Text;
+                }
+            }
+            catch(Exception)
+            {
+                if(quickSpeech!=null)quickSpeech.Dispose();
+                quickSpeech=null;
+            }
+            audio.Position=0;
+        }
+        if(Microphone.Installed)return Microphone.Decode(audio);
+        using(var recognizer=new SpeechRecognitionEngine(SpeechRecognitionEngine.InstalledRecognizers().First())){
+            recognizer.LoadGrammar(new DictationGrammar());
+            recognizer.SetInputToWaveStream(audio);
+            var result=recognizer.Recognize();
+            return result==null?"":result.Text;
+        }
+    }
     async void Transcribe(Stream audio){
         talking=false;finishingVoice=true;
         Get<ProgressBar>("Level").Visibility=Visibility.Collapsed;
         Status("Transcribing locally…");
         try{
             using(audio){
-                string words=await Task.Run(()=>{
-                    if(Microphone.Installed)return Microphone.Decode(audio);
-                    using(var recognizer=new SpeechRecognitionEngine(SpeechRecognitionEngine.InstalledRecognizers().First())){
-                        recognizer.LoadGrammar(new DictationGrammar());
-                        recognizer.SetInputToWaveStream(audio);
-                        var result=recognizer.Recognize();
-                        return result==null?"":result.Text;
-                    }
-                });
-                for(int i=0;fromKey && Down(17) && i<40 && !cancelSpeech;i++)await Task.Delay(50);
+                string words=await Task.Run(()=>RecognizeCommand(audio));
                 if(closing || cancelSpeech)return;
-                if(fromKey && Down(17)){Status("Release Ctrl and try again");return;}
                 prompt.Text=words.Trim();
                 if(prompt.Text.Length==0){Status("No speech detected");return;}
                 finishingVoice=false;

@@ -21,8 +21,6 @@ sealed class Microphone : IDisposable {
         public int flags,loops;
         public IntPtr next,reserved;
     }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Position { public int unit,value,extra; }
     [DllImport("winmm.dll")] static extern int waveInGetNumDevs();
     [DllImport("winmm.dll")] static extern int waveInGetDevCapsW(IntPtr id,IntPtr caps,int len);
     [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr h,int id,ref Format f,IntPtr cb,IntPtr instance,int flags);
@@ -32,11 +30,16 @@ sealed class Microphone : IDisposable {
     [DllImport("winmm.dll")] static extern int waveInStart(IntPtr h);
     [DllImport("winmm.dll")] static extern int waveInReset(IntPtr h);
     [DllImport("winmm.dll")] static extern int waveInClose(IntPtr h);
-    [DllImport("winmm.dll")] static extern int waveInGetPosition(IntPtr h,ref Position pos,int len);
-    const int capacity=32*32000;
+    // 40 ms per block at 16 kHz mono PCM. Only inspect completed headers.
+    const int block=1280, blocks=800, capacity=blocks*block;
     readonly int length=Marshal.SizeOf(typeof(Header));
+    readonly int flagsOffset=Marshal.OffsetOf(typeof(Header),"flags").ToInt32();
     IntPtr device,buffer,header;
-    bool prepared;
+    int prepared, consumed, active, quiet, level;
+    readonly Stream replay;
+    readonly Stopwatch replayClock;
+    double strongest;
+    internal bool PhraseEnded {get{return active>=4 && quiet>=8;}}
     static void Check(int code){
         if(code!=0)throw new Exception("Cannot open microphone ("+code+"). Choose another input in Settings.");
     }
@@ -51,34 +54,73 @@ sealed class Microphone : IDisposable {
         } finally{Marshal.FreeHGlobal(mem);}
         return names;
     }
+    // Replay 16 kHz mono PCM through the same polling and endpoint logic.
+    internal Microphone(Stream pcm){
+        replay=pcm;
+        buffer=Marshal.AllocHGlobal(capacity);
+        Marshal.Copy(new byte[capacity],0,buffer,capacity);
+        replayClock=Stopwatch.StartNew();
+    }
     internal Microphone(string name){
         var format=new Format{tag=1,channels=1,rate=16000,bytes=32000,align=2,bits=16};
         int index=Devices().IndexOf(name);
         if(index<0)throw new Exception("Microphone disconnected. Choose a new input in Settings.");
         try{
             Check(waveInOpen(out device,index-1,ref format,IntPtr.Zero,IntPtr.Zero,0));
-            header=Marshal.AllocHGlobal(length);
+            header=Marshal.AllocHGlobal(length*blocks);
             buffer=Marshal.AllocHGlobal(capacity);
             Marshal.Copy(new byte[capacity],0,buffer,capacity);
-            Marshal.StructureToPtr(new Header{data=buffer,length=capacity},header,false);
-            Check(waveInPrepareHeader(device,header,length));
-            prepared=true;
-            Check(waveInAddBuffer(device,header,length));
+            for(int i=0;i<blocks;i++){
+                IntPtr h=header+i*length;
+                Marshal.StructureToPtr(new Header{data=buffer+i*block,length=block},h,false);
+                Check(waveInPrepareHeader(device,h,length));
+                prepared++;
+                Check(waveInAddBuffer(device,h,length));
+            }
             Check(waveInStart(device));
         }catch{Dispose();throw;}
     }
-    internal int Level(){
-        var pos=new Position{unit=4};
-        if(waveInGetPosition(device,ref pos,12)!=0||pos.unit!=4)return 0;
-        int end=Math.Min(capacity,pos.value)&~1;
+    void Observe(IntPtr samples){
         int peak=0;
-        for(int i=Math.Max(0,end-4000);i<end;i+=2)
-            peak=Math.Max(peak,Math.Abs((int)Marshal.ReadInt16(buffer,i)));
-        return Math.Min(100,(int)Math.Sqrt(peak*0.6));
+        double energy=0;
+        for(int i=0;i<block;i+=2){
+            int sample=Marshal.ReadInt16(samples,i);
+            energy+=sample*sample;
+            peak=Math.Max(peak,Math.Abs(sample));
+        }
+        level=Math.Min(100,(int)Math.Sqrt(peak*0.6));
+        double rms=Math.Sqrt(energy/(block/2));
+        strongest=Math.Max(strongest*0.99,rms);
+        if(rms>=Math.Max(55,strongest*0.085)){
+            active++;quiet=0;
+        }else if(++quiet>=8 && active<4)active=0;
+    }
+    internal int Level(){
+        if(replay!=null){
+            while(consumed<blocks && (consumed+1)*40<=replayClock.ElapsedMilliseconds){
+                var data=new byte[block];
+                int count=replay.Read(data,0,block);
+                var samples=buffer+consumed*block;
+                Marshal.Copy(data,0,samples,count);
+                Observe(samples);
+                consumed++;
+            }
+            return level;
+        }
+        while(consumed<prepared && (Marshal.ReadInt32(header+consumed*length,flagsOffset)&1)!=0){
+            Observe(buffer+consumed*block);
+            consumed++;
+        }
+        return level;
     }
     internal MemoryStream Finish(){
-        Check(waveInReset(device));
-        int n=Marshal.ReadInt32(header,IntPtr.Size+4)&~1;
+        if(replay==null)Check(waveInReset(device));
+        int n=replay==null?0:consumed*block;
+        for(int i=0;i<prepared;i++){
+            int bytes=Marshal.ReadInt32(header+i*length,IntPtr.Size+4)&~1;
+            n+=bytes;
+            if(bytes!=block)break;
+        }
         if(n<6400||n>capacity)throw new Exception("Hold the button while speaking.");
         byte[] pcm=new byte[n];
         Marshal.Copy(buffer,pcm,0,n);
@@ -101,7 +143,7 @@ sealed class Microphone : IDisposable {
     public void Dispose(){
         if(device!=IntPtr.Zero){
             waveInReset(device);
-            if(prepared)waveInUnprepareHeader(device,header,length);
+            for(int i=0;i<prepared;i++)waveInUnprepareHeader(device,header+i*length,length);
             waveInClose(device);device=IntPtr.Zero;
         }
         Marshal.FreeHGlobal(header);Marshal.FreeHGlobal(buffer);

@@ -11,7 +11,7 @@ A Windows x64 assistant for spoken or typed tasks. Start with local commands or 
 1. Open Halodive.exe on Windows 10 or 11 x64 with .NET Framework 4.8. The preview is unsigned. It unpacks its embedded Python runtime under %LOCALAPPDATA%\Halodive.
 2. Pick **Scroll down** and select **Preview**. With no window selected this uses a sample 1280 × 720 area. No key or network is needed.
 3. Select an open window, then choose **Background** or **Drive** for real input. Try “type hello” in a blank document. Review each confirmation. Refresh the list if you just opened the app.
-4. With **Background** and **Auto** selected, put the pointer over a scrollable page in the active app, hold **Ctrl + Space**, say “scroll down” and release both keys. The command runs on release. You can also pick a specific window and hold the microphone button. A selected window takes priority over the active app.
+4. With **Background** and **Auto** selected, put the pointer over a scrollable page in the active app, hold **Ctrl + Space**, say “scroll down” and pause briefly. Halodive starts recognition after about 320 ms of quiet. You can keep holding the keys while it scrolls. Releasing early also submits the audio. Each hold runs at most one request. You can also pick a specific window and hold the microphone button. A selected window takes priority over the active app.
 5. Choose Stop or press **Esc twice within a second** to cancel. Decline any open confirmation. Cancellation cannot undo input already sent. The arrow button hides Halodive in the tray. Close the window to quit.
 
 | Mode | Behavior |
@@ -25,7 +25,7 @@ Offline examples include “page up”, “again” after scrolling, “zoom in�
 
 ## Voice and vision options
 
-Run ./install-voice.ps1 in PowerShell to install the optional English Whisper model and whisper.cpp CLI for your Windows account. The script checks both downloads against pinned SHA-256 hashes. Without this package, speech uses Windows dictation. Audio stays in memory on the PC. Choose Preview to inspect a spoken command without acting.
+Run ./install-voice.ps1 in PowerShell to install the optional English Whisper model and whisper.cpp CLI for your Windows account. The script checks both downloads against pinned SHA-256 hashes. Without this package, speech uses Windows dictation. Short scrolling phrases use a local Windows speech grammar when available. Other speech uses Whisper or Windows dictation. Audio stays in memory on the PC. Choose Preview to inspect a spoken command without acting.
 
 - **OpenRouter** defaults to nvidia/nemotron-3.5-super-vl:free. A key is required and free availability varies. There is no automatic paid fallback. If you see a rate limit, wait or select Ollama.
 - **Ollama** defaults to qwen3-vl:2b. Run "ollama pull qwen3-vl:2b" once if the model is missing. Start Ollama and select it in Settings. The saved OpenRouter key stays encrypted when switching to Ollama. To forget it, switch back to OpenRouter, uncheck Remember and save.
@@ -50,7 +50,7 @@ py -3.13 -IB tests\test_engine.py -v
 Start-Process .\dist\Halodive.exe -ArgumentList '--self-test preview.png' -Wait -PassThru
 ~~~
 
-Close any running instance first. The voice-scroll test speaks “scroll down” into an in-memory stream and checks that the packaged app moves the first visible line of a disposable Windows control. The self-test renders the desktop and settings, captures its own window, loads dictation grammar if available and runs a packaged offline preview. Engine tests use a disposable off-screen Windows edit control. They do not contact providers.
+Close any running instance first. The voice-scroll test speaks “scroll down” into an in-memory stream and checks that the packaged app scrolls a disposable Windows control before release and keeps the same position after release. The self-test renders the desktop and settings, captures its own window, loads dictation grammar if available and runs a packaged offline preview. Engine tests use a disposable off-screen Windows edit control. They do not contact providers.
 
 ## Source
 

@@ -23,7 +23,7 @@ using Ink = System.Windows.Media;
 using Point = System.Drawing.Point;
 
 [assembly:AssemblyTitle("Halodive")]
-[assembly:AssemblyVersion("0.1.2.0")]
+[assembly:AssemblyVersion("0.1.3.0")]
 
 namespace Halodive
 {

@@ -48,11 +48,15 @@ class VoiceScroll
     {
         using (var stream = new MemoryStream()) using (var s = new SpeechSynthesizer())
         {
-            s.SetOutputToWaveStream(stream);
+            s.SetOutputToAudioStream(stream,new System.Speech.AudioFormat.SpeechAudioFormatInfo(
+                16000,System.Speech.AudioFormat.AudioBitsPerSample.Sixteen,
+                System.Speech.AudioFormat.AudioChannel.Mono));
             s.Speak(words);
             s.SetOutputToNull();
             stream.Position = 0;
-            Call("StartVoice", true, stream);
+            // Simulate holding the microphone button. Don't release until after
+            // verifying the first visible line changed.
+            Call("StartVoice", false, stream);
             for (int i = 0; i < 120 && ((bool)Field("talking") || (bool)Field("finishingVoice")); i++)
                 await Task.Delay(100);
             var txt = ((TextBox)w.FindName("Prompt")).Text;
@@ -155,9 +159,15 @@ class VoiceScroll
                 await Run("Scroll down 360");
                 await Task.Delay(500);
                 var after = SendMessage(edit, 0xce, IntPtr.Zero, IntPtr.Zero).ToInt32();
-                Note("After " + after);
+                Note("While held " + after);
                 if (after <= before)
                     throw new Exception("Scroll did not move");
+                Call("EndVoice");
+                await Task.Delay(700);
+                var released=SendMessage(edit, 0xce, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                Note("After release " + released);
+                if(released!=after || Field("process")!=null || (bool)Field("finishingVoice"))
+                    throw new Exception("Second dispatch on release");
                 Note("PASS");
             }
             catch (Exception ex)
