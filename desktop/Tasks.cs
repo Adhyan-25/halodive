@@ -55,6 +55,7 @@ sealed partial class Desktop
             talking = false;
             run.IsEnabled = !finishingVoice;
             Get<ProgressBar>("Level").Visibility = Visibility.Collapsed;
+            SetListeningLogo(false);
             Status("Cancelled");
         }
         if (process == null)

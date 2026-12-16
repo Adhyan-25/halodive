@@ -54,6 +54,7 @@ sealed partial class Desktop
     TextBox prompt;
     ComboBox targets, providers;
     Button run;
+    readonly ListeningHalo listeningHalo = new ListeningHalo();
     Microphone mic;
     SpeechRecognitionEngine quickSpeech;
     Grammar scrollPhrases;
@@ -95,6 +96,7 @@ sealed partial class Desktop
             Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
         w.Icon = art;
         Get<Image>("Logo").Source = art;
+        Get<Grid>("LogoHost").Children.Add(listeningHalo);
         tray.Icon = icon;
         tray.Text = "Halodive";
         tray.MouseClick += (s, e) =>
@@ -255,7 +257,18 @@ sealed partial class Desktop
                 lastEscape = now;
             }
             escDown = esc;
+            SetListeningLogo(mic != null && talking);
         };
+    }
+
+    void SetListeningLogo(bool listening)
+    {
+        listening = listening && w.WindowState != WindowState.Minimized;
+        var logo = Get<Image>("Logo");
+        var visibility = listening ? Visibility.Hidden : Visibility.Visible;
+        if (logo.Visibility != visibility)
+            logo.Visibility = visibility;
+        listeningHalo.SetListening(listening);
     }
 
     void Refresh()
@@ -437,6 +450,7 @@ sealed partial class Desktop
             talking = true;
             run.IsEnabled = false;
             Get<ProgressBar>("Level").Visibility = Visibility.Visible;
+            SetListeningLogo(true);
             Status("Listening…");
         }
         catch (Exception ex)
@@ -450,6 +464,7 @@ sealed partial class Desktop
         Log("Voice unavailable", ex.Message);
         Status("Check the microphone in Settings");
         talking = finishingVoice = false;
+        SetListeningLogo(false);
         run.IsEnabled = true;
         Get<ProgressBar>("Level").Visibility = Visibility.Collapsed;
     }
@@ -528,6 +543,7 @@ sealed partial class Desktop
     {
         talking = false;
         finishingVoice = true;
+        SetListeningLogo(false);
         Get<ProgressBar>("Level").Visibility = Visibility.Collapsed;
         Status("Transcribing locally…");
         try

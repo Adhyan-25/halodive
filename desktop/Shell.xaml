@@ -41,7 +41,9 @@
    <Button Name="Settings" DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Content="&#xE713;" FontSize="17" ToolTip="Settings" AutomationProperties.Name="Settings"/>
    <Button Name="Tray" DockPanel.Dock="Right" Margin="0,0,7,0" FontFamily="Segoe MDL2 Assets" Content="&#xE74B;" FontSize="16" ToolTip="Hide in system tray" AutomationProperties.Name="Hide in tray"/>
    <Button Name="Session" DockPanel.Dock="Right" Margin="0,0,7,0" FontSize="12" Content="Hands-free" ToolTip="Listen locally for up to five minutes. Say stop listening or press Esc twice to end."/>
-   <Image Name="Logo" Width="36" Height="36"/>
+   <Grid Name="LogoHost" Width="36" Height="36">
+    <Image Name="Logo"/>
+   </Grid>
    <TextBlock Text="Halodive" FontSize="23" FontWeight="SemiBold" Margin="10,0,0,1" VerticalAlignment="Center"/>
    <Border HorizontalAlignment="Left" CornerRadius="10" Background="#EAE6FF" Padding="9,3" Margin="12,0,0,0" VerticalAlignment="Center">
     <TextBlock Name="Badge" Foreground="#5840BC" FontSize="12" FontWeight="SemiBold" Text="Offline"/>
