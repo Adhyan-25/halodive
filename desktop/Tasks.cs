@@ -38,8 +38,15 @@ sealed partial class Desktop
     {
         if (speaker != null)
             speaker.SpeakAsyncCancelAll();
-        if (talking)
-            EndVoice();
+        if (talking || finishingVoice)
+        {
+            cancelSpeech=true;
+            if(mic!=null){mic.Dispose();mic=null;}
+            talking=false;
+            run.IsEnabled=!finishingVoice;
+            Get<ProgressBar>("Level").Visibility=Visibility.Collapsed;
+            Status("Cancelled");
+        }
         if (process == null)
             return;
         stopped = true;
@@ -63,7 +70,14 @@ sealed partial class Desktop
         if (!busy)
             UpdateMode();
     }
-    async void Begin()
+    void Begin()
+    {
+        var target=targets.SelectedItem as Target;
+        if(mode!="Preview" && target!=null && target.Handle==0 && recentWindow!=null)
+            target=recentWindow;
+        StartTask(target,false);
+    }
+    async void StartTask(Target target,bool spoken)
     {
         if (process != null || talking || finishingVoice)
             return;
@@ -73,7 +87,6 @@ sealed partial class Desktop
             prompt.Focus();
             return;
         }
-        var target = (Target)targets.SelectedItem;
         if (target == null)
             return;
         var p = new Process();
@@ -84,6 +97,7 @@ sealed partial class Desktop
             if (target.Handle != 0)
                 target.Validate();
             var req = new { text = prompt.Text,
+                            spoken = spoken,
                             provider = prefs.Vendor,
                             model = prefs.Model,
                             key = apiKey,
@@ -183,6 +197,7 @@ sealed partial class Desktop
                     Status(mode == "Preview" ? "Preview complete" : "Finished");
                     break;
                 case "error":
+                    if(spoken)Show();
                     complete = true;
                     Status("Action unavailable");
                     Log("Error", text);
@@ -190,7 +205,8 @@ sealed partial class Desktop
                 default:
                     if (kind == "point")
                         Native.Mark((int)evt["x"], (int)evt["y"]);
-                    Log(kind == "step" ? "Sent" : kind == "reply" ? "Halodive" : mode, text);
+                    if(spoken && kind!="step" && kind!="point")Show();
+                    Log(kind == "step" ? "Sent" : kind == "reply" ? "Halodive" : mode, text+(kind=="step" && target.Handle!=0?"  ·  "+target.App:""));
                     if (prefs.Speech && kind != "step")
                     {
                         try
@@ -214,6 +230,7 @@ sealed partial class Desktop
         {
             if (!closing && !stopped)
             {
+                if(spoken)Show();
                 Log("Error", ex.Message);
                 Status("Could not finish");
             }

@@ -112,7 +112,7 @@ def run(req):
     if not window.handle and not (
         intent and (mode in ("Preview", "Guide") or intent.kind == "open")
     ):
-        raise ValueError("Choose an open window first.")
+        raise ValueError("Hold Ctrl + Space inside the app you want to control, or select its window in Halodive.")
     if mode in ("Drive", "Background") and re.fullmatch(
         r"cmd|powershell(?:_ise)?|pwsh|windowsterminal|conhost|regedit|mmc|mintty|wsl|bash",
         req.get("app", ""),
@@ -153,7 +153,12 @@ def run(req):
         else:
             if action in previous:
                 raise ValueError("Stopped before repeating a previous action.")
-            ask("confirm", label, focus=mode == "Drive" and op != "open")
+            direct_scroll = (
+                req.get("spoken") is True and mode == "Background"
+                and intent is not None and op == "scroll"
+            )
+            if not direct_scroll:
+                ask("confirm", label, focus=mode == "Drive" and op != "open")
             if op == "open":
                 app_launch(action["text"], True)
             else:

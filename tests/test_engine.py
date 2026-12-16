@@ -78,6 +78,20 @@ class Commands(unittest.TestCase):
         with self.assertRaises(ValueError):
             dive.run(dict(text="type hello", mode="Background", provider="Offline"))
 
+    def test_spoken_scroll_only(self):
+        req = dict(mode="Background", provider="Offline", spoken=True, hwnd=25, pointer=[1,2])
+        with patch.object(dive, "Window") as window, patch("dive.ask") as ask, patch("dive.tell"):
+            window.return_value.size = (500, 300)
+            window.return_value.pointer.return_value = (1, 2)
+            dive.run(dict(req, text="Scroll down."))
+            ask.assert_not_called()
+            window.return_value.deliver.assert_called_once_with(
+                dict(op="scroll", x=1, y=2, dy=360), "Background")
+            dive.run(dict(req, text="Type hello"))
+            dive.run(dict(req, text="Scroll down", spoken=False))
+            dive.run(dict(req, text="Scroll down", mode="Drive"))
+            self.assertEqual(ask.call_count, 3)
+
     def test_loop(self):
         req = dict(
             text="What is on screen?", mode="Background", provider="Ollama", hwnd=25

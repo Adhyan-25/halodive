@@ -23,7 +23,7 @@ using Ink = System.Windows.Media;
 using Point = System.Drawing.Point;
 
 [assembly:AssemblyTitle("Halodive")]
-[assembly:AssemblyVersion("0.1.0.0")]
+[assembly:AssemblyVersion("0.1.2.0")]
 
 namespace Halodive
 {
@@ -32,7 +32,7 @@ sealed class Target
     public long Handle;
     public int Pid;
     public string App = "";
-    public string Title = "No window selected";
+    public string Title = "Auto · active window when you speak";
     public long Started;
     public override string ToString()
     {
@@ -53,6 +53,26 @@ static class Native
     internal static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")]
     internal static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr h,StringBuilder text,int length);
+    internal static Target Foreground()
+    {
+        var h=GetForegroundWindow();
+        uint pid;
+        if(h==IntPtr.Zero || GetWindowThreadProcessId(h,out pid)==0 || pid==Process.GetCurrentProcess().Id)
+            return null;
+        try {
+            using(var p=Process.GetProcessById((int)pid)){
+                var title=new StringBuilder(512);
+                if(GetWindowText(h,title,title.Capacity)==0)return null;
+                return new Target{Handle=h.ToInt64(),Pid=p.Id,Started=p.StartTime.ToFileTimeUtc(),
+                    App=p.ProcessName,Title=p.ProcessName+"  ·  "+title};
+            }
+        }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+        return null;
+    }
     [DllImport("user32.dll")]
     internal static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")]

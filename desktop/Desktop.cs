@@ -49,6 +49,8 @@ sealed partial class Desktop
     Preferences prefs = new Preferences();
     string apiKey = "", mode = "Preview";
     int[] voicePoint;
+    Target recentWindow, spokenTarget;
+    bool cancelSpeech;
     TextBox prompt;
     ComboBox targets, providers;
     Button run;
@@ -213,6 +215,8 @@ sealed partial class Desktop
         };
         poll.Tick += delegate
         {
+            if(!talking && !finishingVoice && process==null && !w.IsActive && Native.GetForegroundWindow()!=handle && Native.GetForegroundWindow().ToInt64()!=(recentWindow==null?0:recentWindow.Handle))
+                recentWindow=Native.Foreground();
             if(mic!=null)Get<ProgressBar>("Level").Value=mic.Level();
             if (talking && (clock.ElapsedMilliseconds - voiceStart > 30000 || (fromKey && (!Down(32) || !Down(17)))))
                 EndVoice();
@@ -266,7 +270,7 @@ sealed partial class Desktop
         Get<TextBlock>("ModeHelp").Text = mode == "Preview" ? "See the next step without clicking or typing."
                                           : mode == "Guide" ? "Show where to act. You stay in control."
                                           : mode == "Drive" ? "Use the mouse and keyboard after you approve each step."
-                                                            : "Send input to one window without moving your pointer.";
+                                                            : "Hold Ctrl + Space in the app to scroll on release. Other actions ask first.";
     }
     void Settings(bool open)
     {
@@ -278,7 +282,7 @@ sealed partial class Desktop
         {
             Get<ComboBox>("Mic").ItemsSource=Microphone.Devices();
             Get<ComboBox>("Mic").SelectedItem=prefs.Input;
-            Get<TextBlock>("VoiceHelp").Text=(Microphone.Installed?"Whisper English":"Windows speech recognition")+" runs locally. Hold Ctrl + Space and review the transcript before running.";
+            Get<TextBlock>("VoiceHelp").Text=(Microphone.Installed?"Whisper English":"Windows speech recognition")+" runs locally. Release to submit. Use Preview to see steps without acting.";
             providers.SelectedItem = prefs.Vendor;
             LoadProvider();
         }
@@ -363,6 +367,10 @@ sealed partial class Desktop
         if(speaker!=null)speaker.SpeakAsyncCancelAll();
         try{
             fromKey=hotkey;
+            cancelSpeech=false;
+            spokenTarget=targets.SelectedItem as Target;
+            if(spokenTarget==null || spokenTarget.Handle==0)
+                spokenTarget=Native.Foreground() ?? (w.IsActive?recentWindow:null) ?? new Target();
             if(wave==null)mic=new Microphone(prefs.Input);
             voiceStart=clock.ElapsedMilliseconds;
             voicePoint=hotkey?Native.Cursor():null;
@@ -371,7 +379,6 @@ sealed partial class Desktop
             Get<ProgressBar>("Level").Visibility=Visibility.Visible;
             Status("Listening…");
             if(wave!=null)Transcribe(wave);
-            else if(hotkey)Show();
         }catch(Exception ex){VoiceError(ex);}
     }
     void VoiceError(Exception ex){
@@ -403,12 +410,17 @@ sealed partial class Desktop
                         return result==null?"":result.Text;
                     }
                 });
-                if(closing)return;
-                prompt.Text=words;
-                Status(words.Length==0?"No speech detected":"Review your request");
+                for(int i=0;fromKey && Down(17) && i<40 && !cancelSpeech;i++)await Task.Delay(50);
+                if(closing || cancelSpeech)return;
+                if(fromKey && Down(17)){Status("Release Ctrl and try again");return;}
+                prompt.Text=words.Trim();
+                if(prompt.Text.Length==0){Status("No speech detected");return;}
+                finishingVoice=false;
+                run.IsEnabled=true;
+                StartTask(spokenTarget,true);
             }
         }catch(Exception ex){VoiceError(ex);}
-        finally{finishingVoice=false;run.IsEnabled=true;}
+        finally{finishingVoice=false;if(process==null)run.IsEnabled=true;}
     }
     internal async void SmokeTest(string file)
     {
@@ -435,8 +447,9 @@ sealed partial class Desktop
                                                         (recognizer == null ? "unavailable" : recognizer.Culture.Name));
             prefs = new Preferences();
             apiKey = "";
+            Get<RadioButton>("Preview").IsChecked=true;
             prompt.Text = "Scroll down";
-            Begin();
+            StartTask(new Target(),false);
             for (int i = 0; process != null && i < 150; i++)
                 await Task.Delay(100);
             var output = Get<StackPanel>("Log").Children.OfType<TextBlock>().Select(

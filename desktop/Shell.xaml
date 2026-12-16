@@ -66,9 +66,9 @@
    <StackPanel Grid.Row="1" Margin="0,15,0,12">
     <Border Background="#E8EBF3" Padding="4" CornerRadius="10">
      <UniformGrid Rows="1">
-      <RadioButton Name="Preview" Content="Preview" IsChecked="True"/>
+      <RadioButton Name="Preview" Content="Preview"/>
       <RadioButton Name="Guide" Content="Guide"/>
-      <RadioButton Name="Background" Content="Background"/>
+      <RadioButton Name="Background" Content="Background" IsChecked="True"/>
       <RadioButton Name="Drive" Content="Drive"/>
      </UniformGrid>
     </Border>
