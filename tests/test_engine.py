@@ -78,6 +78,24 @@ class Commands(unittest.TestCase):
                     ask.assert_not_called()
                 launch.assert_called_once_with("https://google.com", False)
 
+    def test_spoken_google_opens_directly_only_in_its_browser(self):
+        req = dict(mode="Background", provider="Offline", spoken=True,
+                   spokenBrowserTarget=True, hwnd=100, pid=101, started=102, app="chrome")
+        for phrase in ("go to google dot com", "Open Google.com."):
+            with self.subTest(phrase=phrase), patch("dive.app_launch") as launch, patch("dive.ask") as ask, patch("dive.tell"):
+                dive.run(dict(req, text=phrase))
+                launch.assert_called_once_with("chrome", True, "https://google.com/")
+                ask.assert_not_called()
+        for phrase in ("type google dot com", "go to google dot com and press enter",
+                       "go to google.com/search", "go to http://google.com"):
+            self.assertIsNone(launcher.public_navigation(phrase, spoken=True))
+        self.assertIsNone(launcher.public_navigation("go to google dot com"))
+        with patch("dive.app_launch") as launch, patch("dive.ask", side_effect=ValueError("declined")) as ask:
+            with self.assertRaisesRegex(ValueError, "declined"):
+                dive.run(dict(req, text="go to google.com", spokenBrowserTarget=False))
+            self.assertEqual(ask.call_args.args[0], "confirm")
+            launch.assert_called_once_with("https://google.com", False)
+
     def test_spoken_browser_launch(self):
         for phrase in [
             "Open Chrome.",

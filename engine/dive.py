@@ -115,14 +115,14 @@ def run(req, depth=0):
     if (
         depth == 0
         and mode == "Background"
-        and req.get("spoken") is False
-        and req.get("explicitBrowserTarget") is True
+        and ((req.get("spoken") is False and req.get("explicitBrowserTarget") is True)
+             or (req.get("spoken") is True and req.get("spokenBrowserTarget") is True))
         and not req.get("live")
         and all(req.get(field) for field in ("hwnd", "pid", "started"))
     ):
         browser = req.get("app", "").lower()
         browser = "edge" if browser == "msedge" else browser
-        url = public_navigation(text)
+        url = public_navigation(text, spoken=req.get("spoken") is True)
         if browser in BROWSERS and url:
             app_launch(browser, True, url)
             tell("launched", f"Opened {url} in {browser.title()}.", preserveTarget=True)

@@ -120,15 +120,17 @@ sealed partial class Desktop
                 target.Validate();
             bool explicitBrowserTarget = !spoken && mode == "Background" &&
                 targets.SelectedIndex > 0 && ReferenceEquals(target, targets.SelectedItem);
-            if (explicitBrowserTarget && launchRequest)
+            bool spokenBrowserTarget = spoken && mode == "Background" && ReferenceEquals(target, spokenTarget);
+            if ((explicitBrowserTarget || spokenBrowserTarget) && launchRequest)
             {
                 try { target.Validate(); }
-                catch (InvalidOperationException) { explicitBrowserTarget = false; }
-                catch (ArgumentException) { explicitBrowserTarget = false; }
-                catch (System.ComponentModel.Win32Exception) { explicitBrowserTarget = false; }
+                catch (InvalidOperationException) { explicitBrowserTarget = spokenBrowserTarget = false; }
+                catch (ArgumentException) { explicitBrowserTarget = spokenBrowserTarget = false; }
+                catch (System.ComponentModel.Win32Exception) { explicitBrowserTarget = spokenBrowserTarget = false; }
             }
             var req = new { text = prompt.Text,
                             explicitBrowserTarget = explicitBrowserTarget,
+                            spokenBrowserTarget = spokenBrowserTarget,
                             started = target.Started,
                             history = history.ToArray(),
                             spoken = spoken,

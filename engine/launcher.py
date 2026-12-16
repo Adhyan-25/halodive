@@ -118,7 +118,9 @@ def destination(text):
     return None
 
 
-def public_navigation(text):
+def public_navigation(text, spoken=False):
+    if spoken:
+        text = re.sub(r"\bgoogle dot com\b", "google.com", text.rstrip(".!?"), flags=re.I)
     # shortcut: two known public Google origins, not arbitrary URLs.
     match = re.fullmatch(
         r"(?:open|go to|visit) (?:https://)?((?:www\.)?google\.com)/?",
