@@ -9,7 +9,7 @@ import json
 import re
 
 from grammar import interpret, read_chord, resolve_action
-from launcher import APPS, app_key, app_launch, launch_request
+from launcher import APPS, BROWSERS, app_key, app_launch, launch_request, public_navigation
 from planner import ENDPOINTS, next_step
 from windows import Window
 
@@ -112,6 +112,21 @@ def run(req, depth=0):
         or len(text) > 4000
     ):
         raise ValueError("Invalid task.")
+    if (
+        depth == 0
+        and mode == "Background"
+        and req.get("spoken") is False
+        and req.get("explicitBrowserTarget") is True
+        and not req.get("live")
+        and all(req.get(field) for field in ("hwnd", "pid", "started"))
+    ):
+        browser = req.get("app", "").lower()
+        browser = "edge" if browser == "msedge" else browser
+        url = public_navigation(text)
+        if browser in BROWSERS and url:
+            app_launch(browser, True, url)
+            tell("launched", f"Opened {url} in {browser.title()}.", preserveTarget=True)
+            return
     intent = interpret(
         text, app=req.get("app"), last_scroll=req.get("scroll"), now=req.get("now")
     )

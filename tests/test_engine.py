@@ -19,6 +19,65 @@ from windows import Window, user
 
 
 class Commands(unittest.TestCase):
+    def test_explicit_google_navigation_never_types_or_plans(self):
+        req = dict(
+            mode="Background", provider="Offline", spoken=False, explicitBrowserTarget=True,
+            hwnd=100, pid=101, started=102, app="chrome",
+        )
+        for phrase, app, browser, origin in [
+            ("go to google.com", "chrome", "chrome", "https://google.com/"),
+            ("OPEN https://WWW.GOOGLE.COM/", "msedge", "edge", "https://www.google.com/"),
+            ("visit google.com", "firefox", "firefox", "https://google.com/"),
+        ]:
+            with (
+                self.subTest(phrase=phrase),
+                patch("dive.app_launch") as launch,
+                patch("dive.ask") as ask,
+                patch("dive.tell") as log,
+                patch("dive.Window") as win,
+                patch("dive.next_step") as planner,
+            ):
+                dive.run(dict(req, text=phrase, app=app))
+                launch.assert_called_once_with(browser, True, origin)
+                log.assert_called_once_with("launched", f"Opened {origin} in {browser.title()}.", preserveTarget=True)
+                for mock in (ask, win, planner):
+                    mock.assert_not_called()
+
+        for phrase in (
+            "google.com", "type google.com", "open http://google.com",
+            "open https://google.com.evil.com", "open https://google.com@evil.com",
+            "open https://google.com:443", "open https://google.com/search",
+            "open https://google.com?q=test", "open https://google.com/#x",
+            "open https://127.0.0.1", "open https://localhost",
+            "open google.com and press enter", "open https://google.com\\evil",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(launcher.public_navigation(phrase))
+
+        for overrides, depth, asks in [
+            ({"spoken": True}, 0, True), ({"explicitBrowserTarget": False}, 0, True),
+            ({"mode": "Drive"}, 0, True), ({"mode": "Preview"}, 0, False),
+            ({"mode": "Guide"}, 0, False), ({"app": "notepad"}, 0, True),
+            ({"live": True}, 0, True),
+            ({"hwnd": 0}, 0, True), ({"pid": 0}, 0, True), ({"started": 0}, 0, True),
+            ({}, 1, True),
+        ]:
+            with (
+                self.subTest(overrides=overrides, depth=depth),
+                patch("dive.app_launch") as launch,
+                patch("dive.ask", side_effect=ValueError("declined")) as ask,
+                patch("dive.tell"),
+            ):
+                args = dict(req, text="open google.com", **overrides)
+                if asks:
+                    with self.assertRaisesRegex(ValueError, "declined"):
+                        dive.run(args, depth=depth)
+                    self.assertEqual(ask.call_args.args[0], "confirm")
+                else:
+                    dive.run(args, depth=depth)
+                    ask.assert_not_called()
+                launch.assert_called_once_with("https://google.com", False)
+
     def test_spoken_browser_launch(self):
         for phrase in [
             "Open Chrome.",

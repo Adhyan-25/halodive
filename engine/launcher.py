@@ -118,6 +118,16 @@ def destination(text):
     return None
 
 
+def public_navigation(text):
+    # shortcut: two known public Google origins, not arbitrary URLs.
+    match = re.fullmatch(
+        r"(?:open|go to|visit) (?:https://)?((?:www\.)?google\.com)/?",
+        text,
+        re.I | re.ASCII,
+    )
+    return "https://" + match[1].lower() + "/" if match else None
+
+
 def launch_request(text):
     """Split a user-directed app handoff. No model output reaches this parser."""
     match = re.fullmatch(

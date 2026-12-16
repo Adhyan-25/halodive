@@ -118,7 +118,18 @@ sealed partial class Desktop
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (target.Handle != 0 && !launchRequest)
                 target.Validate();
+            bool explicitBrowserTarget = !spoken && mode == "Background" &&
+                targets.SelectedIndex > 0 && ReferenceEquals(target, targets.SelectedItem);
+            if (explicitBrowserTarget && launchRequest)
+            {
+                try { target.Validate(); }
+                catch (InvalidOperationException) { explicitBrowserTarget = false; }
+                catch (ArgumentException) { explicitBrowserTarget = false; }
+                catch (System.ComponentModel.Win32Exception) { explicitBrowserTarget = false; }
+            }
             var req = new { text = prompt.Text,
+                            explicitBrowserTarget = explicitBrowserTarget,
+                            started = target.Started,
                             history = history.ToArray(),
                             spoken = spoken,
                             provider = prefs.Vendor,
@@ -205,8 +216,10 @@ sealed partial class Desktop
                     break;
                 case "launched":
                     history.Clear();
-                    targets.SelectedIndex = 0;
-                    Log("Launched", text);
+                    bool preserveTarget = evt.ContainsKey("preserveTarget") && Equals(evt["preserveTarget"], true);
+                    if (!preserveTarget)
+                        targets.SelectedIndex = 0;
+                    Log(preserveTarget ? "Halodive" : "Launched", text);
                     break;
                 case "confirm":
                     driveOrigin = null;
