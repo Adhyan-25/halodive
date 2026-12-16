@@ -325,6 +325,21 @@ static class Native
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--verify-voice-lab")
+        {
+            try
+            {
+                using (var stream = Resource("shell"))
+                {
+                    var shell = (Window)XamlReader.Load(stream);
+                    if (!(shell.FindName("StartVoiceLab") is System.Windows.Controls.Button))
+                        throw new InvalidOperationException("Voice Lab is missing from Settings.");
+                }
+                Desktop.VerifyVoiceLab();
+            }
+            catch { Environment.ExitCode = 1; }
+            return;
+        }
         bool first;
         using (var one = new Mutex(true, @"Local\Halodive.Desktop", out first))
         {

@@ -137,6 +137,9 @@ sealed partial class Desktop
         Btn("Settings").Click += (s, e) => Settings(Get<Grid>("Home").IsVisible == true);
         Btn("Cancel").Click += (s, e) => Settings(false);
         Btn("Save").Click += (s, e) => Save();
+        Btn("StartVoiceLab").Click += (s, e) => StartVoiceLab();
+        w.IsVisibleChanged += (s, e) => { if (!w.IsVisible) EndVoiceLab(); };
+        w.StateChanged += (s, e) => { if (w.WindowState == WindowState.Minimized) EndVoiceLab(); };
         foreach (string item in modes)
             Get<RadioButton>(item).Checked += (s, e) => UpdateMode();
         UpdateMode();
@@ -215,6 +218,7 @@ sealed partial class Desktop
         w.Closed += delegate
         {
             closing = true;
+            EndVoiceLab();
             poll.Stop();
             Native.UnregisterHotKey(handle, 21);
             Stop();
@@ -389,6 +393,7 @@ sealed partial class Desktop
         if (msg == 0x312 && wp.ToInt32() == 21)
         {
             handled = true;
+            if (voiceLab != null) { EndVoiceLab(); return IntPtr.Zero; }
             if (handsFree)
             {
                 Stop();
@@ -413,6 +418,7 @@ sealed partial class Desktop
     }
     void StartVoice(bool hotkey, Stream pcm = null)
     {
+        if (voiceLab != null) return;
         if (talking || finishingVoice || process != null ||
             Get<ScrollViewer>("Options").Visibility == Visibility.Visible)
             return;
