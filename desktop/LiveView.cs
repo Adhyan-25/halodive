@@ -125,6 +125,13 @@ sealed partial class Desktop
         if (liveConsentPending) return;
         if (liveTarget != null) { Stop(); return; }
         if (handsFree || process != null || talking || finishingVoice || Get<ScrollViewer>("Options").Visibility == Visibility.Visible) return;
+        if (!ActionMode)
+        {
+            BeginListening();
+            if (fromMic && w.IsVisible) Compact();
+            Notify(ModeLabel + " · Listening without sending input. Esc twice to stop.");
+            return;
+        }
         if (prefs.Vendor == "Offline" || String.IsNullOrWhiteSpace(prefs.Model) ||
             (NeedsKey(prefs.Vendor) && String.IsNullOrEmpty(apiKey)))
         {
@@ -166,7 +173,7 @@ sealed partial class Desktop
                 return;
             }
         }
-        if (!ActionMode) Get<RadioButton>("Auto").IsChecked = true;
+        if (!ActionMode) return;
         liveTarget = target;
         targets.IsEnabled = Btn("Refresh").IsEnabled = false;
         liveModel = prefs.Model;

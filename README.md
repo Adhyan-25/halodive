@@ -13,18 +13,18 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/halodive-terra.gif" width="800" alt="Halodive answers a spoken question about a table with GPT-6.1 Terra Fast. The replay shows the answer after 2.618 seconds.">
+  <img src="docs/media/halodive-api.gif" width="800" alt="Halodive asks which team had the largest gain. The example assumes a one-second API response.">
 </p>
 
-**Which team had the largest gain?** The animation replays a [measured Windows trial](docs/benchmarks/screen-questions.csv) in the Halodive workspace. Lake was the correct answer. The timer starts at the end of speech and stops when the answer appears. **2.618 seconds** was the median of three trials using local Whisper and GPT-6.1 Terra Fast through a signed-in Codex client. The caption and timer are added for the replay.
+**Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. Its one-second API delay is illustrative. See the [direct API benchmark](#windows-benchmarks) for measured results.
 
 ## Where Halodive shines
 
 I’m a student building a voice assistant for Windows. I wanted to scroll a page, ask a question about it and change my mind halfway through, all from the same mic.
 
-- **Everyday commands stay on your PC.** Say “scroll down” or “next tab” without an API key. A warm scroll took [201 ms at the median](docs/windows-comparison.md) across 20 Windows trials.
+- **Everyday commands stay on your PC.** Say “scroll down” or “next tab” without an API key.
 - **Switch between local and cloud vision.** The setup screen checks RAM, graphics memory and free space, recommends a model and lets you download it through Ollama. You can also use your ChatGPT sign-in or a provider key.
-- **Interrupt a slow answer.** In two Chrome trials, a replacement command cancelled the previous request in 286 and 301 ms. Those times measure cancellation, not completion of the next task.
+- **Interrupt a slow answer.** Say “cancel task” to stop the current request while keeping the mic on for your next command.
 - **Keep the app out of the way.** The mic collapses the workspace into a floating halo. Double-click it to reopen the conversation without ending the session.
 
 Local vision runs on your own CPU and GPU, so model size, available memory, and other
@@ -58,36 +58,44 @@ The [ChatGPT planner](engine/chatgpt_live.py) proposes actions. The
 
 ## Windows benchmarks
 
-Measured on 18 December 2026 on a Ryzen 5 3550H PC. The tests replayed
-synthetic English speech at normal speed. Connected tests used the ChatGPT plan.
+### Direct API response time
 
-| Task | Measured result |
-| --- | ---: |
-| Compare three rows and display the team with the largest gain, previous Astra Fast path | 3.345 s median |
-| Same question, local Whisper and Terra Fast, all three answers correct | **2.618 s median** |
-| Interrupt an active request and replace it with a scroll in Chrome | **286 ms and 301 ms** to cancel |
-| Force a scroll through Terra Fast, bypassing shortcuts | 4.633 s median |
+Halodive sends a generated three-row table and asks which team gained the most. The timer starts immediately before the HTTP request and stops after the response body is read and decoded. This includes connection, transfer and model time. It excludes microphone input, transcription, image preparation, ChatGPT sign-in routing, desktop rendering and action execution.
 
-Screen-question times start at the last voiced sample and end at the displayed
-answer. Cancellation starts with the new audio. The forced scroll includes
-transcription, planning and the first changed pixels. Normal scrolling uses
-a local shortcut.
+| Vision API | Trial 1 | Trial 2 | Trial 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| Ollama on Windows · Qwen3-VL 2B | 30.143 s | 3.894 s | 4.121 s | **4.121 s** |
 
-**What would a Realtime API connection add?** In 12 local simulations, the
-median time outside the simulated network and model was **206 ms**. Add that
-to the time for a connected service to return a complete action after speech
-detection. A 500 ms service response produced a 719 ms median visible scroll.
-These scenarios used simulated responses and real Windows input. They exclude
-connection setup and physical microphone latency.
+The [three local requests](docs/benchmarks/api-latency.csv) all returned Lake, the correct answer. The first request can include model loading. These results are for one Ryzen 5 3550H PC. They do not predict cloud response times. A signed-in ChatGPT run uses a different route and cannot establish GPT-6.1 Terra API latency.
 
-| Simulated service delay | Median from speech end to changed pixels |
-| ---: | ---: |
-| 100 ms | 320 ms |
-| 250 ms | 454 ms |
-| 500 ms | 719 ms |
-| 1,000 ms | 1,219 ms |
+### Synthetic GPT API benchmark
 
-[Methods, limitations and reproduction steps](docs/windows-comparison.md)
+With a **500 ms** simulated service delay, Halodive received the response in **502.5 ms** at the median. The one-second scenario matches the assumption shown in the GIF.
+
+| Assumed service delay | Trial 1 | Trial 2 | Trial 3 | Median HTTP time |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 103.3 ms | 103.0 ms | 102.8 ms | **103.0 ms** |
+| 250 ms | 252.8 ms | 252.6 ms | 252.4 ms | **252.6 ms** |
+| 500 ms | 502.5 ms | 503.9 ms | 502.2 ms | **502.5 ms** |
+| 1,000 ms | 1,002.3 ms | 1,002.2 ms | 1,002.2 ms | **1,002.2 ms** |
+
+The [test server](tests/api_latency.py) runs on this PC. It accepts the same image request through Halodive’s OpenAI client, waits the specified interval and returns a fixed answer. The extra 2–3 ms includes local HTTP handling and scheduling. No GPT model ran during these trials. Internet latency, provider queues and actual inference depend on your connection and model.
+
+### Measure your own API
+
+From a source checkout with Python 3.13, run the [benchmark](tests/api_latency.py) against Ollama with the model installed.
+
+~~~bat
+py -3.13 -m pip install "Pillow>=10.1"
+py -3.13 tests\api_latency.py --provider simulation --runs 3
+py -3.13 tests\api_latency.py --provider Ollama --model qwen3-vl:2b
+~~~
+
+For a direct OpenAI test, set `OPENAI_API_KEY` securely in your environment and replace `YOUR_MODEL_ID` with a vision model that supports Chat Completions on your account. The test makes three billable requests. It sends a generated table and never reads your desktop. Only correct answers count toward a reported median.
+
+~~~bat
+py -3.13 tests\api_latency.py --provider OpenAI --model YOUR_MODEL_ID --runs 3
+~~~
 
 ## Install
 
@@ -291,11 +299,13 @@ Say **stop listening**, use the stop control, or press **Esc twice**. Stop befor
 
 | Mode | What it does |
 | --- | --- |
-| Dry run | Previews the next action without sending input. |
-| Guide | Can point to, label or highlight the suggested action. |
+| Dry run | Shows the proposed step without sending input or drawing a marker. |
+| Guide | Marks a location on the chosen window or describes a keyboard step. No input is sent. |
 | Auto (default) | Uses the cursor for pointer actions and window input for routine commands. |
 | Background | Uses window-scoped input. “Use the mouse to…” selects Drive for one task. |
 | Drive | Uses the real mouse and keyboard in the foreground, including during Live view. |
+
+Try **Guide** with “click Export” in a window with a visible Export button. Halodive tries local control lookup first. **Dry run** and **Guide** stay read-only when you start the mic. A question that needs a model may still request a screenshot. Switching modes ends the current voice session so an unfinished request cannot run in a different mode.
 
 The default push-to-talk shortcut is **Ctrl + Space**. Hold it, speak a short command and
 release. An explicitly selected window takes priority over automatic selection. If the app
@@ -384,21 +394,6 @@ OpenAI, Gemini and OpenRouter require paid realtime API access.
 The app keeps a connection open, sends microphone audio and changed frames, and checks
 each proposed action before dispatch. Click the mic again or press Esc twice to stop.
 A disconnect stops the session. No paid connection is opened by default.
-
-### Measure speech to pixels
-
-Run `./tests/speech-latency.ps1 -Astra -Runs 3` in PowerShell after building the app.
-This uses your signed-in ChatGPT plan. It replays synthetic voice into an isolated
-Windows fixture, measures a local shortcut alongside forced audio inference, and
-checks the first scroll during a longer sentence. The script prints a link to a
-local report. No physical microphone or personal window is needed.
-
-Use `-ScreenReasoning -Runs 3` instead of `-Astra` for a timed table-reading
-question, or `-Interrupt -Runs 2` to replace a running request and cancel one
-by voice. Add `-Fast` to measure Fast voice.
-
-For separate tests of warm shortcuts, changing windows and model requests
-during speech, see [Windows performance and feature comparison](docs/windows-comparison.md).
 
 ## Command grammar
 

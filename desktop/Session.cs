@@ -122,7 +122,7 @@ sealed partial class Desktop
         var target = targets.SelectedItem as Target;
         if (target == null || target.Handle == 0)
             target = w.IsVisible ? recentWindow : Native.Foreground();
-        if (prefs.Vendor != "Offline" && target != null && target.Handle != 0)
+        if (!ActionMode || (prefs.Vendor != "Offline" && target != null && target.Handle != 0))
         {
             ToggleLive(target, true);
             return;
@@ -145,7 +145,7 @@ sealed partial class Desktop
         }
         if (process != null || finishingVoice || talking || Get<Grid>("Home").Visibility != Visibility.Visible)
             return;
-        if (!FullAccess && MessageBox.Show(Owner,
+        if (ActionMode && !FullAccess && MessageBox.Show(Owner,
                             "Listen on this microphone until you stop? Nearby speech can launch supported " +
                             "apps, navigate browsers, fill addresses or dictate in Notepad immediately.\n\nSay " +
                             "“stop listening”, click End voice, or press Esc twice.",
@@ -174,7 +174,7 @@ sealed partial class Desktop
         Btn("Live").IsEnabled = liveTarget != null;
         tray.Text = "Halodive · Hands-free enabled";
         w.Title = "Halodive · Hands-free enabled";
-        Status("Hands-free on");
+        Status(ActionMode ? "Hands-free on" : ModeLabel + " · No input will be sent");
     }
 
     void EndSession()
@@ -209,7 +209,7 @@ sealed partial class Desktop
         liveTarget = null;
         ResetWindowFeed();
         targets.IsEnabled = Btn("Refresh").IsEnabled = process == null;
-        Btn("Live").Content = "Live view";
+        Btn("Live").Content = ActionMode ? "Live view" : ModeLabel + " session";
         Btn("Live").IsEnabled = process == null;
         handsFree = false;
         Btn("Talk").Content = "\uE720";
@@ -260,7 +260,8 @@ sealed partial class Desktop
             }
             if (!next.Item2.IsCompleted) return;
             pendingVoice.Dequeue();
-            spokenTarget = liveTarget ?? recentWindow ?? new Target();
+            var selected = targets.SelectedItem as Target;
+            spokenTarget = liveTarget ?? (selected != null && selected.Handle != 0 ? selected : recentWindow) ?? new Target();
             voicePoint = Native.Cursor();
             ResetSpokenSteps();
             cancelSpeech = false;

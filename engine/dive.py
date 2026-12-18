@@ -397,7 +397,7 @@ def run(req, depth=0, *, worker=None):
     live = (interactive and req.get("spoken") is True and req.get("live") is True
             and (depth == 0 or req.get("followApps") is True))
     local_action = None
-    lookup = (mode == "Drive" and user_command and not intent and depth == 0
+    lookup = (mode in ("Drive", "Guide", "Preview") and user_command and not intent and depth == 0
               and req.get("localPointer") is True and req.get("pid") and req.get("started"))
     if lookup:
         window.verify()

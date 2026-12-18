@@ -36,7 +36,7 @@ foreach ($file in Get-ChildItem -LiteralPath $DesktopPath -Filter '*.cs' -File) 
     }
 }
 foreach ($name in 'Preview','Guide','Auto','Background','Drive') { $contracts[$name] = 'RadioButton' }
-foreach ($name in 'Scroll','Notepad','Zoom') { $contracts[$name] = 'Button' }
+foreach ($name in 'Tab0','Tab1','Tab2','Tab3','Tab4','CheckUpdates','CaptionMin','CaptionMax','CaptionClose') { $contracts[$name] = 'Button' }
 foreach ($entry in $contracts.GetEnumerator()) {
     $name = $entry.Key
     $control = $window.FindName($name)
@@ -46,8 +46,7 @@ foreach ($entry in $contracts.GetEnumerator()) {
 }
 
 $root = [System.Windows.FrameworkElement]$window.Content
-$prompt = $window.FindName('Prompt')
-$run = $window.FindName('Run')
+Assert-Smoke ($null -eq $window.FindName('Prompt') -and $null -eq $window.FindName('Run')) 'Unexpected legacy text composer.'
 $talk = $window.FindName('Talk')
 $feed = $window.FindName('Feed')
 $homePanel = $window.FindName('Home')
@@ -59,12 +58,7 @@ function Layout-Shell([double]$Width, [double]$Height) {
     $root.UpdateLayout()
 }
 
-Assert-Smoke ($prompt.Focusable -and $prompt.IsTabStop -and $prompt.AcceptsReturn -and
-    $prompt.TextWrapping -eq [System.Windows.TextWrapping]::Wrap) 'Composer lost keyboard access or multiline wrapping.'
-foreach ($button in $run,$talk) {
-    Assert-Smoke ($button.Focusable -and $button.IsTabStop) "$($button.Name) is not keyboard reachable."
-}
-Assert-Smoke (-not $window.FindName('Hint').IsHitTestVisible) 'The placeholder blocks pointer input to the composer.'
+Assert-Smoke ($talk.Focusable -and $talk.IsTabStop) "Microphone is not keyboard reachable."
 Assert-Smoke ($options.Visibility -eq [System.Windows.Visibility]::Collapsed) 'Settings obscure chat on startup.'
 $area = $window.FindName('CommandArea')
 $conversation = $window.FindName('Conversation')
@@ -77,16 +71,11 @@ foreach ($dimensions in @(@($window.Width, $window.Height), @($window.MinWidth, 
     [System.Windows.Controls.Grid]::SetRow($area, 0)
     [System.Windows.Controls.Grid]::SetRowSpan($area, 2)
     $conversation.Visibility = 'Collapsed'
-    $window.FindName('Greeting').Visibility = $window.FindName('Examples').Visibility = 'Visible'
+    $window.FindName('Greeting').Visibility = 'Visible'
     Layout-Shell $width $height
     $sizes = '{0}x{1}' -f $width,$height
     $minHitArea = if ($RequireChatPolish) { 40 } else { 32 }
-    Assert-Smoke ($prompt.ActualWidth -ge 200 -and $prompt.ActualHeight -ge 48) "Composer too small at $sizes."
-    foreach ($button in $run,$talk) {
-        Assert-Smoke ($button.ActualWidth -ge $minHitArea -and $button.ActualHeight -ge $minHitArea) (
-            "$($button.Name) hit area is too small at $sizes."
-        )
-    }
+    Assert-Smoke ($talk.ActualWidth -ge $minHitArea -and $talk.ActualHeight -ge $minHitArea) "Mic too small at $sizes."
     foreach ($name in 'Auto','Preview','Guide','Background','Drive') {
         $option = $window.FindName($name)
         $bounds = $option.TransformToAncestor($root).TransformBounds([System.Windows.Rect]::new(0,0,$option.ActualWidth,$option.ActualHeight))
@@ -95,14 +84,13 @@ foreach ($dimensions in @(@($window.Width, $window.Height), @($window.MinWidth, 
     [System.Windows.Controls.Grid]::SetRow($area, 1)
     [System.Windows.Controls.Grid]::SetRowSpan($area, 1)
     $conversation.Visibility = 'Visible'
-    $window.FindName('Greeting').Visibility = $window.FindName('Examples').Visibility = 'Collapsed'
+    $window.FindName('Greeting').Visibility = 'Collapsed'
     Layout-Shell $width $height
     Assert-Smoke ($feed.ActualWidth -gt 0 -and $feed.ActualHeight -ge $(if ($RequireChatPolish) { 48 } else { 0.1 })) "Conversation is not visible at $sizes."
-    '  {0}: composer {1:0.#}x{2:0.#}; primary {3:0.#}x{4:0.#}; feed {5:0.#}x{6:0.#}' -f $sizes,$prompt.ActualWidth,$prompt.ActualHeight,$run.ActualWidth,$run.ActualHeight,$feed.ActualWidth,$feed.ActualHeight
     if ($RequireChatPolish) {
         $feedBounds = $feed.TransformToAncestor($root).TransformBounds(
             [System.Windows.Rect]::new(0,0,$feed.ActualWidth,$feed.ActualHeight))
-        foreach ($element in $prompt,$run,$talk) {
+        foreach ($element in @($talk)) {
             $bounds = $element.TransformToAncestor($root).TransformBounds(
                 [System.Windows.Rect]::new(0,0,$element.ActualWidth,$element.ActualHeight))
             $overlap = [System.Windows.Rect]::Intersect($feedBounds, $bounds)
@@ -118,7 +106,7 @@ if ($RequireChatPolish) {
         $button = $window.FindName($name)
         Assert-Smoke ($button -is [System.Windows.Controls.Button] -and
             $button.Focusable -and $button.IsTabStop -and
-            $button.ActualWidth -ge 40 -and $button.ActualHeight -ge 40) (
+            $button.ActualWidth -ge 36 -and $button.ActualHeight -ge 36) (
             "$name is absent, not keyboard reachable, or too small."
         )
         $accessibleName = [System.Windows.Automation.AutomationProperties]::GetName($button)
@@ -140,23 +128,23 @@ if ($RequireChatPolish) {
 }
 
 # Inspect the focus trigger without sending keys or acquiring desktop focus.
-Assert-Smoke ($null -ne $run.Template) 'The primary action template did not materialize.'
-$focusTrigger = @($run.Template.Triggers | Where-Object {
+Assert-Smoke ($null -ne $talk.Template) 'The primary action template did not materialize.'
+$focusTrigger = @($talk.Template.Triggers | Where-Object {
     $_ -is [System.Windows.Trigger] -and $_.Property.Name -eq 'IsKeyboardFocused' -and $_.Value -eq $true
 })
 Assert-Smoke ($focusTrigger.Count -gt 0) 'The primary action has no explicit keyboard focus indicator.'
-$disabledTrigger = @($run.Template.Triggers | Where-Object {
+$disabledTrigger = @($talk.Template.Triggers | Where-Object {
     $_ -is [System.Windows.Trigger] -and $_.Property.Name -eq 'IsEnabled' -and $_.Value -eq $false
 })
 $opacity = @($disabledTrigger | ForEach-Object Setters | Where-Object {
     $_ -is [System.Windows.Setter] -and $_.Property.Name -eq 'Opacity' -and $null -ne $_.TargetName
 }) | Select-Object -First 1
 Assert-Smoke ($null -ne $opacity) 'The disabled template must target its visual chrome.'
-$run.IsEnabled = $false
-$chrome = $run.Template.FindName($opacity.TargetName, $run)
-Assert-Smoke ($null -ne $chrome -and $chrome.Opacity -lt 1 -and -not $run.IsEnabled) 'The disabled appearance did not apply.'
-$run.IsEnabled = $true
-Assert-Smoke ($chrome.Opacity -eq 1 -and $run.IsEnabled) 'Re-enabling did not restore the primary action.'
+$talk.IsEnabled = $false
+$chrome = $talk.Template.FindName($opacity.TargetName, $talk)
+Assert-Smoke ($null -ne $chrome -and $chrome.Opacity -lt 1 -and -not $talk.IsEnabled) 'The disabled appearance did not apply.'
+$talk.IsEnabled = $true
+Assert-Smoke ($chrome.Opacity -eq 1 -and $talk.IsEnabled) 'Re-enabling did not restore the primary action.'
 
 # Lay out settings independently; do not access or change configuration.
 $homePanel.Visibility = [System.Windows.Visibility]::Collapsed

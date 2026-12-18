@@ -157,6 +157,7 @@ sealed partial class Desktop
             Status("Cancelled");
         }
         CancelCurrentAction();
+        if (!closing && process == null) Status("Stopped");
     }
     void CancelCurrentAction()
     {
@@ -323,7 +324,7 @@ sealed partial class Desktop
                     ? PointerRequest.NeedsCursor(requestText)
                     : IsPointerTool(realtimeAction)))
                 taskMode = "Drive";
-            var lookup = taskMode == "Drive" && !literalReply && realtimeAction == null &&
+            var lookup = (taskMode == "Drive" || taskMode == "Guide" || taskMode == "Preview") && !literalReply && realtimeAction == null &&
                 target.Handle != 0 ? PointerRequest.Parse(requestText) : null;
             bool addressReady = followApps && filledAddress != null && filledAddress.Handle == target.Handle &&
                 filledAddress.Pid == target.Pid && filledAddress.Started == target.Started &&
@@ -393,11 +394,14 @@ sealed partial class Desktop
                 switch (kind)
                 {
                 case "locate":
-                    if (lookup == null || taskMode != "Drive" || !ReferenceEquals(target, initialTarget) ||
+                    if (lookup == null || taskMode == "Background" || !ReferenceEquals(target, initialTarget) ||
                         (live && !LiveFor(target))) throw new Exception("Cursor target changed.");
                     target.Validate();
-                    driveOrigin = Native.Cursor();
-                    driveForeground = Native.GetForegroundWindow();
+                    if (taskMode == "Drive")
+                    {
+                        driveOrigin = Native.Cursor();
+                        driveForeground = Native.GetForegroundWindow();
+                    }
                     Status("Finding the control in " + target.App + "…");
                     var match = await LocatePointer(target, requestText, lookup, (int)evt["width"], (int)evt["height"]);
                     if (stopped || closing || DriveInterrupted()) break;
@@ -710,10 +714,10 @@ sealed partial class Desktop
                         if (history.Count > 3)
                             history.RemoveAt(0);
                     }
-                    if (spoken && kind != "step" && kind != "point") Notify(text, 10);
+                    if (spoken && kind != "step" && kind != "point") Notify(kind == "preview" ? ModeLabel + " · " + text : text, 10);
                     Log(kind == "step"    ? "Sent"
                         : kind == "reply" ? "Halodive"
-                                          : mode,
+                                          : ModeLabel,
                         text + (kind == "step" && target.Handle != 0 ? "  ·  " + target.App : ""));
                     if (prefs.Speech && !midSpeech && kind != "step" && !sequenceContinues)
                     {

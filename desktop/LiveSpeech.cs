@@ -223,7 +223,7 @@ sealed partial class Desktop
 
     void ConsiderNextStep()
     {
-        if (!talking || closing || cancelSpeech || mic == null || process != null ||
+        if (!ActionMode || !talking || closing || cancelSpeech || mic == null || process != null ||
             mode != liveMode || heardSteps == null || !MatchesSentSteps(heardSteps) ||
             (prefixTask != null && (prefixTask.Status != TaskStatus.RanToCompletion || !prefixTask.Result))) return;
         int index = sentSteps.Count;

@@ -1,0 +1,16 @@
+provider,model,trial,http_response_ms,answer_correct,simulated_delay_ms
+Ollama,qwen3-vl:2b,1,30142.5,true,
+Ollama,qwen3-vl:2b,2,3894.0,true,
+Ollama,qwen3-vl:2b,3,4121.0,true,
+loopback,synthetic-gpt-api,1,103.3,true,100
+loopback,synthetic-gpt-api,2,103.0,true,100
+loopback,synthetic-gpt-api,3,102.8,true,100
+loopback,synthetic-gpt-api,1,252.8,true,250
+loopback,synthetic-gpt-api,2,252.6,true,250
+loopback,synthetic-gpt-api,3,252.4,true,250
+loopback,synthetic-gpt-api,1,502.5,true,500
+loopback,synthetic-gpt-api,2,503.9,true,500
+loopback,synthetic-gpt-api,3,502.2,true,500
+loopback,synthetic-gpt-api,1,1002.3,true,1000
+loopback,synthetic-gpt-api,2,1002.2,true,1000
+loopback,synthetic-gpt-api,3,1002.2,true,1000

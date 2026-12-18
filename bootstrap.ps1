@@ -47,9 +47,13 @@ try {
     }
     $report = New-Item -ItemType Directory -Path (Join-Path $Destination "docs\benchmarks") -Force
     Copy-Item -LiteralPath "docs\windows-comparison.md" -Destination (Join-Path $Destination "docs")
-    Copy-Item -LiteralPath "docs\benchmarks\realtime-simulation.csv","docs\benchmarks\terra-fast.csv","docs\benchmarks\screen-questions.csv" -Destination $report.FullName
+    Copy-Item -LiteralPath "docs\benchmarks\api-latency.csv","docs\benchmarks\realtime-simulation.csv","docs\benchmarks\terra-fast.csv","docs\benchmarks\screen-questions.csv" -Destination $report.FullName
     $media = New-Item -ItemType Directory -Path (Join-Path $Destination "docs\media") -Force
-    Copy-Item -LiteralPath "docs\media\halodive-terra.gif" -Destination $media.FullName
+    Copy-Item -LiteralPath "docs\media\halodive-api.gif" -Destination $media.FullName
+    foreach ($example in @("tests\api_latency.py","engine\planner.py")) {
+        $folder = New-Item -ItemType Directory -Path (Join-Path $Destination (Split-Path $example)) -Force
+        Copy-Item -LiteralPath $example -Destination $folder.FullName
+    }
     $art = Join-Path $Destination "desktop\assets"
     New-Item -ItemType Directory -Force -Path $art | Out-Null
     Copy-Item -LiteralPath "desktop\assets\Halodive.png" -Destination $art

@@ -277,11 +277,17 @@ def _request_step(req, image, previous):
             timeout = 10
         if req.get("live") and vendor == "Ollama":
             timeout = 60
+        timing = req.get("_api_timing")
+        if callable(timing):
+            from time import perf_counter_ns
+            started = perf_counter_ns()
         with opener.open(request, timeout=timeout) as stream:
             if body.get("stream") and "text/event-stream" in stream.headers.get("Content-Type", ""):
                 data = {"choices": [{"message": {"content": _first_proposal(stream)}}]}
             else:
                 data = json.loads(stream.read(2_000_000))
+            if callable(timing):
+                timing((perf_counter_ns() - started) / 1_000_000)
         reply = (
             data["response"] if raw_read or raw_drive else
             data["content"][0]["text"]

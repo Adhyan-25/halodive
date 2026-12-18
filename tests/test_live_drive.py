@@ -240,3 +240,33 @@ def test_prepared_planner_needs_fresh_wpf_authorization_and_same_window():
             asyncio.run(agent.run_agent(dict(request, hwnd=1234), Mock(), Mock(), client=client, session=prepared))
     prepared.close.assert_awaited_once()
     prepared.turn.assert_not_called()
+
+
+@pytest.mark.parametrize("mode,event", [("Guide", "point"), ("Preview", "preview")])
+def test_read_only_control_lookup_never_clicks(mode, event):
+    with (patch.object(dive, "Window") as window, patch.object(dive, "tell") as tell,
+          patch.object(dive, "ask", return_value={"action": {"op": "click", "x": 87, "y": 46}}) as ask,
+          patch.object(dive, "next_step") as planner_step):
+        window.return_value.size = (800, 600)
+        window.return_value.origin = (-800, 32)
+        dive.run(live(text="Click Export", provider="Offline", localPointer=True,
+                      mode=mode, live=False, fullCommand=True, pointerOp="click"))
+        assert [call.args[0] for call in ask.call_args_list] == ["locate"]
+        assert tell.call_args.args[0] == event
+        if mode == "Guide":
+            assert (tell.call_args.kwargs["x"], tell.call_args.kwargs["y"]) == (-713, 78)
+        planner_step.assert_not_called()
+        window.return_value.deliver.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["Preview", "Guide"])
+def test_read_only_model_step_stays_read_only(mode):
+    with (patch.object(dive, "Window") as window, patch.object(dive, "tell") as tell,
+          patch.object(dive, "ask", return_value={"image": "sample"}) as ask,
+          patch.object(dive, "next_step", return_value={"op": "click", "x": 500, "y": 500})):
+        window.return_value.size = (800, 600)
+        window.return_value.origin = (10, 20)
+        dive.run(live(mode=mode, fullCommand=True))
+        assert [call.args[0] for call in ask.call_args_list] == ["frame"]
+        assert tell.call_args.args[0] == ("point" if mode == "Guide" else "preview")
+        window.return_value.deliver.assert_not_called()

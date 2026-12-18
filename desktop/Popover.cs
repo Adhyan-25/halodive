@@ -111,7 +111,7 @@ sealed partial class Desktop
         bool active = process != null || talking || finishingVoice || stream != null;
         Get<TextBlock>("Section").Text = active ? "Working" : "Conversation";
         var stop = Get<Button>("StopTask");
-        if (stop != null) stop.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        if (stop != null) stop.Visibility = active || handsFree ? Visibility.Visible : Visibility.Collapsed;
         var dot = Get<Ellipse>("Dot");
         if (dot != null)
             dot.Fill = value.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||

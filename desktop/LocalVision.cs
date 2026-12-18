@@ -177,7 +177,7 @@ sealed partial class Desktop
         var action = new Button { Content = "Download", IsEnabled = false, MinHeight = 38, Padding = new Thickness(12,6,12,6) };
         StylePrimary(action);
         var use = new Button { Content = "Use locally", IsEnabled = false, MinHeight = 38, Padding = new Thickness(12,6,12,6) };
-        var hybrid = new Button { Content = "Use as fallback", IsEnabled = false, MinHeight = 38, Padding = new Thickness(12,6,12,6) };
+        var hybrid = new Button { Content = "OpenRouter fallback", IsEnabled = false, MinHeight = 38, Padding = new Thickness(12,6,12,6) };
         var again = new Button { Content = "Scan again", MinHeight = 38, Padding = new Thickness(12,6,12,6) };
         var close = new Button { Content = "Close", MinHeight = 38, Padding = new Thickness(12,6,12,6) };
         foreach (var button in new[] { action,use,hybrid,again,close })
@@ -212,7 +212,9 @@ sealed partial class Desktop
             bool space = pc.FreeGB >= model.Download + 2;
             action.Content = !online ? "Install / open Ollama" : exists ? "Test vision" : "Download model";
             action.IsEnabled = !busy && (!online || exists || (model.Fits(pc) && space));
-            use.IsEnabled = hybrid.IsEnabled = !busy && online && exists;
+            use.IsEnabled = !busy && online && exists;
+            hybrid.IsEnabled = use.IsEnabled && Get<CheckBox>("LocalOnly").IsChecked != true;
+            hybrid.ToolTip = "Select OpenRouter as the planner and use this installed model when cloud vision is unavailable.";
             message.Text = !online ? "Ollama is not responding on this PC. Install Ollama for Windows and open it, then scan again. No cloud connection is used." :
                 !exists && !space ? "Not enough free disk space. Allow " + model.Download.ToString("0.#") + " GB plus 2 GB working space. " + pc.FreeGB.ToString("0.#") + " GB is free." :
                 !model.Fits(pc) ? "This size may exceed your PC’s capacity." :
@@ -296,7 +298,11 @@ sealed partial class Desktop
         hybrid.Click += delegate {
             pendingLocalVision = ((LocalVisionCatalog)choice.SelectedItem).Id;
             dialog.Close();
-            Status("OpenRouter fallback selected. Save to apply.");
+            ShowSettingsTab(0);
+            providers.SelectedItem = "OpenRouter";
+            Get<PasswordBox>("Secret").BringIntoView();
+            Get<PasswordBox>("Secret").Focus();
+            Status("Fallback selected. Check your OpenRouter key and save settings.");
         };
         dialog.ShowDialog();
         if (openApi && !closing)

@@ -12,6 +12,9 @@ from halodive.types import Frame
 
 
 class VoiceRouting(unittest.IsolatedAsyncioTestCase):
+    async def close_events(self, events):
+        await events.aclose()
+
     def setUp(self):
         self.voice = ChatGPTLive()
         self.out = asyncio.Queue()
@@ -97,7 +100,7 @@ class VoiceRouting(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.session.verify(1,dict(text="Cancel task.")))
         self.voice.feed_phrase(b"new",True,True)
         events = self.voice.events()
-        self.addAsyncCleanup(events.aclose)
+        self.addAsyncCleanup(self.close_events, events)
         self.assertEqual([ (await anext(events)).kind for _ in range(3)],
                          ["activity","interrupted","activity"])
         self.assertEqual((await anext(events)).text, "new answer")
@@ -159,7 +162,7 @@ class VoiceRouting(unittest.IsolatedAsyncioTestCase):
         self.voice.propose = read_color
         self.voice.feed_phrase(bytes(6400),True,True)
         events = self.voice.events()
-        self.addAsyncCleanup(events.aclose)
+        self.addAsyncCleanup(self.close_events, events)
         self.assertEqual((await anext(events)).kind, "activity")
         self.assertEqual((await anext(events)).text, "blue")
 
@@ -169,7 +172,7 @@ class VoiceRouting(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             self.voice.feed_phrase(bytes(6400),True,True)
         events = self.voice.events()
-        self.addAsyncCleanup(events.aclose)
+        self.addAsyncCleanup(self.close_events, events)
         self.assertEqual((await anext(events)).kind,"activity")
         self.assertIn("Listening", (await anext(events)).text)
         self.assertEqual((await anext(events)).kind,"turn_complete")
@@ -198,7 +201,7 @@ class VoiceRouting(unittest.IsolatedAsyncioTestCase):
         for _ in range(33):
             self.voice.feed_phrase(bytes(1280), True, False)
         events = self.voice.events()
-        self.addAsyncCleanup(events.aclose)
+        self.addAsyncCleanup(self.close_events, events)
         self.assertEqual((await anext(events)).kind,"activity")
         result = asyncio.create_task(anext(events))
         await asyncio.wait_for(started.wait(),1)

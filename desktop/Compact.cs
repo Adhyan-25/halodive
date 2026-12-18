@@ -152,7 +152,7 @@ sealed partial class Desktop
             permissions.IsEnabled = FullAccess || (!handsFree && !talking && !finishingVoice && process == null);
             var selected = targets.SelectedItem as Target;
             menuTarget = selected != null && selected.Handle != 0 ? selected : Native.Foreground() ?? recentWindow;
-            live.Header = liveTarget != null ? "End Live view" : "Start Live view" +
+            live.Header = !ActionMode ? "Start " + ModeLabel + " session" : liveTarget != null ? "End Live view" : "Start Live view" +
                 (menuTarget == null ? "…" : "   ·   " + menuTarget.App);
             live.IsEnabled = liveTarget != null || (!handsFree && !talking && !finishingVoice && process == null);
             voice.Header = handsFree ? "End listening" : "Voice only";
@@ -233,7 +233,7 @@ sealed partial class Desktop
         {
             bool active = handsFree || liveTarget != null;
             if (active)
-                caption.Text = (FullAccess ? "Full access · " : "") + (liveTarget == null ? "Voice on. Click to stop." :
+                caption.Text = (!ActionMode ? ModeLabel + " · " : FullAccess ? "Full access · " : "") + (liveTarget == null ? "Voice on. Click to stop." :
                     "Sharing " + liveTarget.App + " with " + liveVendor + ". Click to stop.");
             bubble.IsOpen = active;
         }

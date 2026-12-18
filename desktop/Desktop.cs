@@ -234,7 +234,10 @@ sealed partial class Desktop
             Btn("Talk").Focus();
             Status("Ready");
         };
-        Btn("Refresh").Click += (s, e) => Refresh();
+        Btn("Refresh").Click += delegate {
+            Refresh();
+            Status("Window list refreshed · " + (targets.Items.Count - 1) + " available");
+        };
         Btn("Talk").Click += (s, e) => ToggleMic();
         w.SourceInitialized += delegate
         {
@@ -316,6 +319,8 @@ sealed partial class Desktop
     bool FullAccess { get { return Get<RadioButton>("FullAccess").IsChecked == true; } }
     bool autoPointer;
     bool ActionMode { get { return mode == "Background" || mode == "Drive"; } }
+    string ModeLabel { get { return autoPointer ? "Auto" : mode == "Preview" ? "Dry run" : mode; } }
+
     void UpdateMode()
     {
         string previous = autoPointer ? "Auto" : mode;
@@ -323,7 +328,20 @@ sealed partial class Desktop
         bool changed = previous != mode;
         autoPointer = mode == "Auto";
         if (autoPointer) mode = "Background";
-        if (liveTarget != null && changed) Stop();
+        // A captured phrase must never cross from a preview into a mode that sends input.
+        if (changed && (handsFree || talking || finishingVoice || process != null)) Stop();
+        if (changed) Native.ClearMark();
+        if (liveTarget == null)
+        {
+            Btn("Live").Content = ActionMode ? "Live view" : ModeLabel + " session";
+            Btn("Live").ToolTip = ActionMode ? "Start voice with the selected or active window" :
+                "Listen without sending input. Screen questions can request a window image.";
+        }
+        if (changed && w.IsLoaded)
+            Status(ModeLabel + " · " + (autoPointer ? "Use the cursor when needed" :
+                mode == "Drive" ? "Use the foreground mouse and keyboard" :
+                mode == "Background" ? "Prefer window-specific input" :
+                mode == "Guide" ? "Show where to act without sending input" : "Preview steps without sending input"));
         bool direct = FullAccess && ActionMode;
         Get<Border>("AccessNotice").Visibility = direct ? Visibility.Visible : Visibility.Collapsed;
         if (direct)
@@ -357,7 +375,7 @@ sealed partial class Desktop
             Get<ComboBox>("Mic").SelectedItem = prefs.Input;
             Get<TextBlock>("VoiceHelp").Text =
                 (Microphone.Installed ? "Whisper" : "Windows speech recognition") +
-                (" runs locally. A short pause or key release submits one command. Use Preview to see steps without " +
+                (" runs locally. A short pause or key release submits one command. Use Dry run to see steps without " +
                  "acting.");
             providers.SelectedItem = prefs.Vendor;
             LoadProvider();
