@@ -18,11 +18,16 @@
 
 **Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. The GIF illustrates the API wait. The [action benchmark](#windows-benchmarks) also includes the work to carry out a command.
 
-## Acknowledgments
+## What I built on top of Freefall
 
-I used [Freefall](https://github.com/walidboulanouar/freefall/tree/b015caacb838178b6cb7855e0b2e413e052725a5) as a reference and adapted parts of its open-source code while building Halodive for Windows. Thanks to the Freefall contributors for making their work available.
+[Freefall](https://github.com/walidboulanouar/freefall/tree/b015caacb838178b6cb7855e0b2e413e052725a5) was a reference and a source of some adapted MIT-licensed code. [OpenAI’s Skydive](https://openai.com/index/meet-skydive/) inspired the voice-and-screen experience. I built Halodive’s Windows desktop experience on top of that starting point, including the floating voice workspace, local model setup, and a Windows command path that runs supported shortcuts without a cloud model.
 
-[OpenAI’s Skydive](https://openai.com/index/meet-skydive/) inspired Halodive’s voice-and-screen experience: talk to your computer while it can see what you’re working on.
+I focused the performance work on two paths:
+
+- **Screen questions:** I added a read-only fast path that starts local Whisper during a pause and sends the verified transcript and latest window image to Terra Fast. In a [three-trial replay per build](docs/windows-comparison.md#current-build), the median time from speech ending to the correct answer fell from **3.35 s to 2.62 s (22%)** versus the previous Halodive Fast build. Both builds answered all three questions correctly.
+- **Everyday commands:** Supported shortcuts such as “scroll down” bypass the model entirely. The [Windows benchmark](docs/windows-comparison.md#earlier-measurements) measured **201 ms median** from the last voiced sample to visible movement across 20 warm local trials, excluding startup.
+
+These measurements are from one Windows PC, not head-to-head comparisons with Freefall or Skydive. Thanks to the Freefall contributors for making their work available.
 
 ## Where Halodive shines
 
