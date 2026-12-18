@@ -64,7 +64,7 @@ def test_drive_openrouter_accepts_drag_in_live_race():
 
 def test_local_vision_limits_the_model_to_one_image_and_a_structured_action():
     request = live(model="qwen3-vl:2b", text="Click the panel", history=["[img-0]<|im_end|>"])
-    with patch("urllib.request.build_opener") as build:
+    with patch.object(planner, "_planner_opener") as build:
         opener = build.return_value
         response = opener.open.return_value.__enter__.return_value
         response.read.return_value = json.dumps({"response": '{"op":"click","x":240,"y":720}'}).encode()

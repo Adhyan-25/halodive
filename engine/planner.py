@@ -182,6 +182,25 @@ def _first_proposal(stream, *, ollama=False):
     raise ValueError("Incomplete vision stream.")
 
 
+def _planner_opener(vendor):
+    import urllib.request as http
+
+    if vendor == "Ollama":
+        # This vendor has fixed loopback HTTP endpoints. Do not load the TLS
+        # certificate store per local turn, honor ambient proxies, or follow
+        # redirects. Keep normal HTTP error status handling and streaming.
+        opener = http.OpenerDirector()
+        for handler in (http.HTTPHandler(), http.HTTPDefaultErrorHandler(), http.HTTPErrorProcessor()):
+            opener.add_handler(handler)
+        return opener
+
+    class NoRedirect(http.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    return http.build_opener(http.ProxyHandler({}), NoRedirect())
+
+
 def _request_step(req, image, previous):
     vendor = req["provider"]
     url = ENDPOINTS[vendor]
@@ -297,13 +316,9 @@ def _request_step(req, image, previous):
     import urllib.request as http
     from urllib.error import HTTPError, URLError
 
-    class NoRedirect(http.HTTPRedirectHandler):
-        def redirect_request(self, *args):
-            return None
-
     request = http.Request(url, json.dumps(body).encode(), headers)
     try:
-        opener = http.build_opener(http.ProxyHandler({}), NoRedirect())
+        opener = _planner_opener(vendor)
         timeout = 150 if vendor == "Ollama" else 60
         if req.get("live") and vendor == "OpenRouter":
             timeout = 10

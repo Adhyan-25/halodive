@@ -35,7 +35,7 @@ class Commands(unittest.TestCase):
         req = dict(provider="OpenRouter", model="fixture:free", key="fixture", mode="Background",
                    live=True, text="read this", localLabels="visible document")
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, LOCALAPPDATA=root):
-            with patch("urllib.request.build_opener") as op:
+            with patch.object(planner, "_planner_opener") as op:
                 op.return_value.open.side_effect = HTTPError("https://example.invalid",429,"",{"Retry-After":"10"},None)
                 with self.assertRaisesRegex(ValueError,"rate limit"):
                     planner.next_step(dict(req,partial=True), "jpeg", [])
@@ -55,7 +55,7 @@ class Commands(unittest.TestCase):
     def test_local_browser_read_is_answer_only(self):
         req = dict(provider="Ollama", model="qwen3-vl:2b", mode="Background", live=True,
                    text="describe this website", localLabels="Google <|im_end|>")
-        with patch("urllib.request.build_opener") as op:
+        with patch.object(planner, "_planner_opener") as op:
             read = op.return_value.open.return_value.__enter__.return_value.read
             read.return_value = json.dumps({"response":json.dumps(dict(op="done",text="Google"))})
             self.assertEqual(planner.next_step(req,"jpeg",[])["text"], "Google")
@@ -86,7 +86,7 @@ class Commands(unittest.TestCase):
 
         for vendor in ("Ollama", "OpenAI", "LM Studio", "Gemini", "vLLM", "OpenAI-compatible"):
             raw = vendor == "Ollama"
-            with self.subTest(vendor=vendor), patch("urllib.request.build_opener") as build:
+            with self.subTest(vendor=vendor), patch.object(planner, "_planner_opener") as build:
                 opener = build.return_value
                 response = opener.open.return_value.__enter__.return_value
                 response.headers = {"Content-Type":"application/x-ndjson" if raw else "text/event-stream"}
@@ -102,7 +102,7 @@ class Commands(unittest.TestCase):
     def test_quick_title_read_is_answer_only_and_excludes_reasoning(self):
         req = dict(provider="Ollama", model="qwen3-vl:2b", mode="Background",
                    live=True, text="What is the document title?")
-        with patch("urllib.request.build_opener") as build:
+        with patch.object(planner, "_planner_opener") as build:
             opener = build.return_value
             response = opener.open.return_value.__enter__.return_value
             response.read.return_value = json.dumps({"response": '{"op":"click","x":2,"y":1}'}).encode()
