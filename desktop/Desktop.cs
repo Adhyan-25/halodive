@@ -284,6 +284,10 @@ sealed partial class Desktop
             if (process != null)
                 Get<TextBlock>("Elapsed").Text = TimeSpan.FromMilliseconds(clock.ElapsedMilliseconds - startedTask).ToString(@"m\:ss");
             SessionTick();
+            // Match the realtime cadence during speech without polling faster at idle.
+            int interval = stream != null || (mic != null && mic.HasVoice) ? 15 : 35;
+            if (poll.Interval.TotalMilliseconds != interval)
+                poll.Interval = TimeSpan.FromMilliseconds(interval);
             if (!talking && !finishingVoice && process == null && !w.IsActive &&
                 Native.GetForegroundWindow() != handle &&
                 Native.GetForegroundWindow().ToInt64() != (recentWindow == null ? 0 : recentWindow.Handle))

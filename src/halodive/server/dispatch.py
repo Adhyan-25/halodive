@@ -311,8 +311,7 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
-    "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
-    "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
+    "no_target_app": "No app is receiving input. Click a visible control in the shared window first.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "

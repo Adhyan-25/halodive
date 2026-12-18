@@ -107,7 +107,7 @@ def test_doctor_fails_when_the_app_model_has_no_saved_key(monkeypatch):
     assert "Halodive.app uses Anthropic, which needs ANTHROPIC_API_KEY, but none is saved" in fixes[0]
     assert "pick Local" in fixes[0]
     line = selected_key_report(cfg, "Anthropic", False)[1]
-    assert line.startswith("FAIL: Halodive.app uses Anthropic")
+    assert line.startswith("FAIL: Halodive uses Anthropic")
     # Keyless app models are never a fix.
     assert doctor_fixes(ALL_OK, {"openrouter"}, set(), cfg, app=("Local", None)) == []
 

@@ -110,21 +110,9 @@ def _platform_prompt(platform: str | None = None) -> str:
 
 SYSTEM_PROMPT = _platform_prompt()
 
-# With the Halodive app as the client, `open "Name"` opens and switches apps in
-# every mode. The terminal runner has no such command.
-OPEN_COMMAND_LINE = (
-    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
-    'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
-    "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
-)
-
-# Background mode acts inside one app at a time without the user's focus or
-# pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
-    "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
-    "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
-    'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
-    "typing or pressing keys there."
+    "Background mode is limited to the shared app. Start, Run and the app switcher cannot target it. "
+    "Use a visible control inside the window. If another app is needed, say which one to share."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
@@ -236,8 +224,8 @@ def system_prompt(
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
-    app_client: the Halodive app executes the lines (it has `open "Name"`):
-    on macOS the prompt lists it and stops suggesting Spotlight.
+    app_client: retained for protocol compatibility. The Windows desktop
+    handles explicit app launches separately from window commands.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.

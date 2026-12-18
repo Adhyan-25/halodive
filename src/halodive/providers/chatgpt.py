@@ -781,11 +781,11 @@ class ChatGPTProvider:
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         return client
 
-    async def warm(self) -> None:
+    async def warm(self) -> CodexClient:
         """Start the shared app-server now (no thread, no turn, nothing sent
         about the screen), so the first request does not wait for it. A
         failure here changes nothing: the first request reports it as before."""
-        await self._client()
+        return await self._client()
 
     def _thread_params(self, instructions: str) -> dict:
         p: dict[str, Any] = {
@@ -975,11 +975,11 @@ def create(model: str, config: Any) -> ChatGPTProvider:
 
 
 async def plan_json(
-    system: str, prompt: str, frame: Frame | None = None, *, model: str = "", config: Any = None
+    system: str, prompt: str, frame: Frame | None = None, *, model: str = "", config: Any = None,
+    provider: ChatGPTProvider | None = None,
 ) -> str:
-    """One desktop planner request in a private process, safe across short-lived loops."""
-    provider = create(model, config)
-    argv = await asyncio.to_thread(provider._launch)
+    """One ephemeral turn. Only a bound desktop session can lend its running client."""
+    provider = provider or create(model, config)
     # Reuse the adapter's empty directory. Windows may retain a directory
     # handle after Codex exits, so removing it per turn is unreliable.
     assert provider.workdir
@@ -988,7 +988,11 @@ async def plan_json(
     if cwd.is_symlink() or (hasattr(cwd, "is_junction") and cwd.is_junction()) or any(cwd.iterdir()):
         raise ProviderError("The Halodive Codex working folder must be empty and cannot be a link.")
     provider.workdir = str(cwd)
-    client = await _start_client(argv, provider.workdir, provider._factory)
+    client = provider._dedicated_client
+    private = client is None
+    if client is None:
+        argv = await asyncio.to_thread(provider._launch)
+        client = await _start_client(argv, provider.workdir, provider._factory)
     try:
         if (client.account or {}).get("type") not in {"chatgpt", "chatgptAuthTokens"}:
             raise ProviderError(f"Codex needs a ChatGPT sign-in. {SIGN_IN_HINT}")
@@ -1000,7 +1004,8 @@ async def plan_json(
         messages = [Message("system", instructions), Message("user", prompt)]
         parts = [part async for part in provider.stream(messages, images=[frame] if frame else [])]
     finally:
-        await client.close()
+        if private:
+            await client.close()
     result = "".join(parts).strip()
     try:
         if not isinstance(json.loads(result), dict):

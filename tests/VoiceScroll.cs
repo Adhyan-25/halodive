@@ -248,10 +248,14 @@ partial class VoiceScroll
             synth.Speak("Open Chrome");
             synth.SetOutputToNull();
             clip.Position = 0;
+            // The previous test cancelled a phrase. StartVoice resets these
+            // fields before a new recording, but this test calls recognition directly.
+            dt.GetField("cancelSpeech", flags).SetValue(d, false);
+            dt.GetField("earlyTranscript", flags).SetValue(d, null);
             var timer = Stopwatch.StartNew();
             string result = await (Task<string>)Call("RecognizeCommand", clip, true);
             if (!result.TrimEnd('.').Equals("open chrome", StringComparison.OrdinalIgnoreCase))
-                throw new Exception("Chrome recognition failed");
+                throw new Exception("Chrome recognition failed for synthetic clip: " + result);
             Note("Chrome recognized in " + timer.ElapsedMilliseconds + " ms without launching");
         }
     }

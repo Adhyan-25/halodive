@@ -1,0 +1,39 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Halodive for HALO" Width="416" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
+        Background="#FAFAFA" Foreground="#202124" FontFamily="Segoe UI" FontSize="14">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Height" Value="42"/>
+      <Setter Property="Padding" Value="16,0"/>
+      <Setter Property="Background" Value="#EBEBEB"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Name="Box" CornerRadius="11" Background="{TemplateBinding Background}"
+                    BorderThickness="2" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".82"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#B28324"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".48"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <StackPanel Margin="24">
+    <TextBlock Text="Halodive" FontSize="23" FontWeight="SemiBold"/>
+    <TextBlock Name="Status" Margin="0,8,0,14" MinHeight="44" TextWrapping="Wrap" Foreground="#535459"
+               AutomationProperties.LiveSetting="Polite"
+               Text="Speak a prompt on this PC. Review the text in HALO before you send it."/>
+    <ProgressBar Name="Level" Height="5" Maximum="100" Margin="0,0,0,14" Visibility="Collapsed"
+                 Foreground="#AD7923" AutomationProperties.Name="Microphone level"/>
+    <Button Name="Dictate" Content="Dictate a prompt" Background="#202124" Foreground="White"/>
+    <Button Name="Controls" Content="Open Windows controls" Margin="0,9,0,0"/>
+    <Button Content="Cancel" IsCancel="True" Background="Transparent" Margin="0,6,0,0"/>
+  </StackPanel>
+</Window>

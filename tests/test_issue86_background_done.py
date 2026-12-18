@@ -23,13 +23,13 @@ def press(keys):
 def test_global_shortcuts_are_recognised_per_platform():
     for keys in ("cmd+space", "cmd+tab", "cmd+shift+tab", "option+cmd+space"):
         assert global_shortcut(press(keys), "windows"), keys
-    for keys in ("cmd+l", "space", "ctrl+space"):  # ctrl+space: an editor's completion
+    for keys in ("ctrl+l", "space", "ctrl+space"):  # ctrl+space: an editor's completion
         assert not global_shortcut(press(keys), "windows"), keys
     for keys in ("win", "win+s", "win+r", "alt+tab", "alt+shift+tab", "ctrl+esc"):
         assert global_shortcut(press(keys), "windows"), keys
     for keys in ("ctrl+l", "alt+f4", "ctrl+space"):
         assert not global_shortcut(press(keys), "windows"), keys
-    for keys in ("super", "super+space", "alt+tab", "alt+f2"):
+    for keys in ("super", "super+space", "alt+tab", "win+l"):
         assert global_shortcut(press(keys), "windows"), keys
     assert not global_shortcut(press("ctrl+t"), "windows")
     assert not global_shortcut(parse_line('type "cmd+space"', width=100, height=100), "windows")
@@ -53,7 +53,7 @@ def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
     assert "open" not in refusal.split("refused:")[1]
 
 
-def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch):
+def test_background_refuses_input_language_switch_and_skips_the_rest_of_the_turn(monkeypatch):
     as_brain_host(monkeypatch, "windows")
     scripts = [
         'press cmd+space\ntype "Google Chrome"\npress return\ndone "Opened Google Chrome."\n',
@@ -70,15 +70,15 @@ def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch
     brain.cfg.dry_run = False
     brain.frontmost_app = lambda: "Google Chrome"
     result = asyncio.run(brain.run("Can you open up Google Chrome?"))
-    # Nothing from the Spotlight turn reached the app, and its done was not taken.
+    # Nothing from the Win+Space turn reached the app, and its done was not taken.
     assert backend.posted == []
     assert result.status == "done" and result.turns == 2
     ctx2 = provider.calls[1]["messages"][1].content
-    assert "refused: in Background mode" in ctx2 and 'open "App Name"' in ctx2
+    assert "refused: in Background mode" in ctx2 and "Work inside the app you are given" in ctx2
     assert "(skipped: an earlier line was refused)" in ctx2
 
 
-def test_spotlight_still_runs_outside_background_mode():
+def test_input_language_switch_still_runs_outside_background_mode():
     brain, provider, backend, _ = make(['press cmd+space\ndone "ok"\n'])
     asyncio.run(brain.run("t"))
     assert "space" in keys_down(backend)

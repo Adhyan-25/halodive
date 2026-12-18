@@ -48,7 +48,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import BACKGROUND_HINT, build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -144,6 +144,10 @@ GLOBAL_COMBOS = {
         {"cmd", "s"},
         {"cmd", "r"},
         {"cmd", "tab"},
+        {"cmd", "shift", "tab"},
+        {"cmd", "space"},
+        {"option", "cmd", "space"},
+        {"cmd", "l"},
         {"control", "escape"},
         {"option", "tab"},
         {"option", "shift", "tab"},
@@ -481,12 +485,7 @@ class Brain:
             else:
                 self._refused_turn = True
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = False
-                how = (
-                    'To launch or switch to an app write open "App Name".'
-                    if can_open
-                    else "Work inside the app you are given, or click inside one of its windows."
-                )
+                how = "Work inside the app you are given, or click inside one of its windows."
                 self.feedback.append(
                     f"{cmd.as_written} refused: in Background mode keys reach only the app in front, so system "
                     f"shortcuts (app search, the app switcher) do nothing. {how} The rest of that turn was skipped."
@@ -1270,6 +1269,8 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
+        if self.cfg.background and not self.cfg.guide:
+            context += "\n" + BACKGROUND_HINT
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}

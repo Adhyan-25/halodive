@@ -136,7 +136,7 @@ def test_return_in_a_search_field_still_runs(monkeypatch):
     [
         ("windows", "cmd+return"),
         ("windows", "cmd+enter"),
-        ("windows", "cmd+shift+d"),
+        ("windows", "rightalt+s"),
         ("windows", "ctrl+return"),
         ("windows", "ctrl+enter"),
         ("windows", "alt+s"),

@@ -1,16 +1,9 @@
-"""Background mode: a refused first step is feedback, not the end of the task.
+"""Exercise Windows background recovery over WebSockets with a fake planner.
 
-Reported from the public repo: in Background mode (the app's default) the
-planner's habit of opening Spotlight first (`press cmd+space`) came back from
-the client as `no_target_app`, and the task stopped on step 1. Now the app
-client's prompt says `open "Name"` instead of Spotlight, Background mode is
-explained every turn, and a client refusal that posted nothing goes back to
-the planner as feedback (twice in a row at most). Drive mode, safety denials
-and unknown errors still stop the task. System shortcuts such as cmd+space are
-now refused in the brain before they reach the client (test_issue86_background_done),
-so these tests use another line the client refuses.
-
-No TCP, model or OS input: real WebSocket frames against a fake planner.
+The planner gets at most two consecutive retries for recoverable refusals.
+Drive input failures, safety denials and unknown errors stop the task.
+Global shortcuts are blocked before dispatch, so the client-refusal tests
+use Ctrl+L, an in-app command.
 """
 
 import asyncio
@@ -55,14 +48,14 @@ async def refuse(ws, c, error):
 def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkeypatch):
     as_brain_host(monkeypatch, "windows")
     seen = []
-    planner(monkeypatch, [["press cmd+l"], ['open "Safari"', 'done "opened Safari"']], seen)
+    planner(monkeypatch, [["press ctrl+l"], ['open "Safari"', 'done "opened Safari"']], seen)
 
     async def run():
         async with client("background", platform="windows") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="open Safari and search for kites")
             first = (await until(ws, "computer.commands"))["cmds"][0]
-            assert first["line"] == "press cmd+l" and first["mode"] == "background"
+            assert first["line"] == "press ctrl+l" and first["mode"] == "background"
             await refuse(ws, first, "no_target_app")
             second = (await until(ws, "computer.commands"))["cmds"][0]
             assert second["line"] == 'open "Safari"'
@@ -75,12 +68,12 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
 
     asyncio.run(run())
     system, context = seen[0]
-    # The app client's prompt offers open "Name" and no longer sends the model to Spotlight.
-    assert 'open "Name"' in system and "cmd+space opens Spotlight" not in system
+    # Windows has no Spotlight. The private client cannot open arbitrary apps.
+    assert "ctrl+l" in system and "Spotlight" not in system and 'open "Name"' not in system
     assert BACKGROUND_HINT in context
     # The second turn was told what happened and what to do instead.
     feedback = seen[1][1]
-    assert "press cmd+l did not run (no_target_app)" in feedback and 'open "App name"' in feedback
+    assert "press ctrl+l did not run (no_target_app)" in feedback and RECOVERY_HINTS["no_target_app"] in feedback
 
 
 def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatch):
@@ -151,7 +144,7 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
     seen = []
     # A different line each turn: the same line three times in a row is the
     # repeat guard's to stop (#107), not the refusal cap's.
-    planner(monkeypatch, [[f"press cmd+{k}"] for k in "lkjhg"], seen)
+    planner(monkeypatch, [[f"press ctrl+{k}"] for k in "lkjhg"], seen)
 
     async def run():
         async with client("background", platform="windows") as (ws, s):
@@ -179,7 +172,7 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
 def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
     as_brain_host(monkeypatch, "windows")
     seen = []
-    planner(monkeypatch, [["press cmd+l"], ['done "x"']], seen)
+    planner(monkeypatch, [["press ctrl+l"], ['done "x"']], seen)
 
     async def run():
         async with client(mode, platform="windows", drive_consent=True) as (ws, s):
@@ -207,11 +200,9 @@ def test_recoverable_table_and_prompts():
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.
-    assert "cmd+space opens Spotlight" in system_prompt(platform="windows")
     app = system_prompt(platform="windows", app_client=True)
-    assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
-    for platform in ("windows", "windows"):
-        assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    assert "ctrl+l" in app and "Spotlight" not in app
+    assert app == system_prompt(platform="windows")
     assert system_prompt(platform="windows", app_client=True, guide=True) == system_prompt(platform="windows", guide=True)
 
 
@@ -358,7 +349,9 @@ def test_copy_sends_the_region_of_the_frame_as_a_picture(monkeypatch):
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
-    assert "copy X Y W H" in seen[0][0]
+    # The protocol can deliver the image, but the native Windows client
+    # does not implement a clipboard image command. Don't advertise it.
+    assert "copy X Y W H" not in seen[0][0]
 
 
 def test_copy_grammar():

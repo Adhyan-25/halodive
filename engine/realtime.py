@@ -89,19 +89,42 @@ def spoken_clause(words, heard, full=False):
     return words if any(normalize(p).removeprefix("please ") == words for p in parts) else None
 
 
+NAVIGATION = {
+    ("control", "tab"): "next tab",
+    ("control", "shift", "tab"): "previous tab",
+    ("control", "="): "zoom in",
+    ("control", "-"): "zoom out",
+}
+
+
+def navigation_key(keys):
+    if not isinstance(keys, str):
+        return None
+    from grammar import read_chord
+    chord = read_chord(keys.strip())
+    if chord == ("shift", "control", "tab"):
+        chord = ("control", "shift", "tab")
+    return NAVIGATION.get(chord)
+
+
 def shortcut(text, final=False):
     """Only dispatch a complete, non-dictation first clause before speech ends."""
     parts = re.split(r"[,.:!?]?\s+(?:and then|then)\s+(?=\w)", text, maxsplit=1, flags=re.I)
     if len(parts) != 2 and not final:
         return None
     first = normalize(parts[0]).removeprefix("please ")
+    if first in NAVIGATION.values():
+        return first
     if re.fullmatch(r"(?:open|launch) (?:google chrome|chrome|edge|firefox|notepad|calculator|paint|file explorer|word|excel|powerpoint|brave|opera)|scroll (?:up|down)",first):
         return first
     return None
 
 
 def action_key(words):
-    return re.sub(r"^(?:launch|open) (?:google )?", "open ", normalize(words))
+    words = normalize(words).removeprefix("please ")
+    if words.startswith("press "):
+        return navigation_key(words[6:]) or words
+    return re.sub(r"^(?:launch|open) (?:google )?", "open ", words)
 
 
 def local_steps(text, app, exact_target=False, recent_scroll=False):
@@ -144,6 +167,7 @@ class Session:
         self.full = full
         self.transcript_changed = asyncio.Event()
         self.early = {}
+        self.model_called = False
         self.seq = self.last_turn = 0
         self.latest = None
         self.heard = self.answer = ""
@@ -198,6 +222,8 @@ class Session:
                 frame = Frame(data, *img.size, item["ms"] / 1000, seq=item["seq"])
             if await self.model.send_frame(frame, "Shared window, frame %d" % frame.seq):
                 self.seq = frame.seq
+                if getattr(self.model, "local_frame_cache", False):
+                    continue
             else:
                 self.frames.set()
             await asyncio.sleep(1 / max(0.1, self.model.max_fps))
@@ -254,6 +280,8 @@ class Session:
                 await self.model.send_text(msg["text"])
 
     def schedule(self, ev, early=False):
+        if not early:
+            self.model_called = True
         if len(self.calls) >= 10:
             raise ValueError("Too many pending calls")
         job = asyncio.create_task(self.dispatch(ev, self.seq, self.last_turn, early), name=ev.call_id)
@@ -286,7 +314,7 @@ class Session:
                               call_id=f"verified:{self.last_turn}"), early=True)
                 return
         words = shortcut(text, final)
-        if not words or self.early or not self.last_turn or self.calls:
+        if not words or self.early or not self.last_turn or self.calls or self.model_called:
             return
         if hasattr(self.model, "local_step"):
             if not self.model.local_step(words, final and shortcut(text) is None):
@@ -327,11 +355,14 @@ class Session:
                     self.used_words.add(key)
                     data = {"words":words}
             elif ev.name == "act" and frame and ev.args.get("op") in {"scroll","press","click","type","point","drag","move"}:
+                key = None
                 if ev.args["op"] == "scroll" and isinstance(ev.args.get("dy"),int):
                     key = "scroll down" if ev.args["dy"] > 0 else "scroll up"
-                    if key in self.early:
-                        await self.model.send_tool_result(ev.call_id, ev.name, self.early[key] or result)
-                        return
+                elif ev.args["op"] == "press":
+                    key = navigation_key(ev.args.get("keys"))
+                if key in self.early:
+                    await self.model.send_tool_result(ev.call_id, ev.name, self.early[key] or result)
+                    return
                 data = {"proposal":ev.args}
             if data and turn == self.last_turn:
                 future = asyncio.get_running_loop().create_future()
@@ -379,6 +410,7 @@ class Session:
                     self.emit("interrupted")
             elif ev.kind == "activity" and ev.active:
                 self.last_turn += 1
+                self.model_called = False
                 self.heard = ""
                 self.local_context = {}
                 self.early.clear()
@@ -393,6 +425,8 @@ class Session:
                 self.transcript_changed.set()
                 if not ev.final:
                     self.prefix(self.heard)
+                elif normalize(self.heard).removeprefix("please ") in NAVIGATION.values():
+                    self.prefix(self.heard, final=True)
                 if normalize(self.heard) in {"stop listening","end session"}:
                     self.emit("stop")
                     return

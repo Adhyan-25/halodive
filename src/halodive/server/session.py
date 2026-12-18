@@ -249,6 +249,7 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.desktop_client = None
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -427,11 +428,25 @@ class Session:
         process starts; nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            spec = self.cfg.provider
+            client = await get_provider(spec, self.cfg).warm()
+            if getattr(self.cfg, "desktop_live", False):
+                self.desktop_client = (spec, client)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
+
+    def desktop_provider(self, spec):
+        """Share only the verified process. Each task still owns its thread and timing."""
+        if self.desktop_client is None:
+            return None
+        selected, client = self.desktop_client
+        if spec != selected or client is None or client.closed:
+            return None
+        provider = get_provider(spec, self.cfg)
+        provider._dedicated_client = client
+        return provider
 
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
@@ -818,7 +833,7 @@ class Session:
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or self.desktop_provider(provider or cfg.provider) or get_provider(provider or cfg.provider, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,

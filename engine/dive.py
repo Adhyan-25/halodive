@@ -86,12 +86,42 @@ class VoiceWorker:
         self.session = self.runner.run(run_agent(req, ask, tell, **options))
 
     def read(self):
-        if self.session is None:
+        if self.owner is None:
             return sys.stdin.buffer.readline()
-        # While idle, service provider disconnects and Codex notifications.
-        # The request loop remains the only reader of the WPF pipe.
+        # Keep preparation and Codex notifications progressing while the pipe
+        # is idle. Never queue a local shortcut behind the planner's startup.
+        from concurrent.futures import Future
+        wake = Future()
+        idle = self.submit(self._idle, wake)
+        try:
+            return sys.stdin.buffer.readline()
+        finally:
+            wake.set_result(None)
+            idle.cancel()
+
+    def _idle(self, wake):
         import asyncio
-        return self.submit(self.runner.run, asyncio.to_thread(sys.stdin.buffer.readline)).result()
+        if self.runner is not None and not wake.done():
+            async def wait():
+                await asyncio.wrap_future(wake)
+            self.runner.run(wait())
+
+    def chatgpt_step(self, req, system, text, frame, model):
+        return self.submit(self._chatgpt_step, req, system, text, frame, model).result()
+
+    def _chatgpt_step(self, req, system, text, frame, model):
+        import asyncio
+        from agent import live_scope
+        from halodive.providers import chatgpt
+        scope = live_scope(req)
+        session = self.session or self.prepared
+        provider = None
+        if scope and session and scope == session.scope and session.connected():
+            peer, = session.hub.sessions
+            provider = peer.desktop_provider("chatgpt:" + model)
+        if self.runner is None:
+            self.runner = asyncio.Runner()
+        return self.runner.run(chatgpt.plan_json(system, text, frame, model=model, provider=provider))
 
     def close(self):
         self.quick.close()
@@ -460,6 +490,8 @@ def run(req, depth=0, *, worker=None):
                     plan = dict(req, localLabels=frame["localLabels"])
                 if live and vendor == "OpenRouter":
                     plan = dict(plan, _report=lambda line: tell("status", line))
+                if live and vendor == "ChatGPT" and worker and (worker.session or worker.prepared):
+                    plan = dict(plan, _chatgpt_step=worker.chatgpt_step)
                 action = next_step(plan, frame["image"], previous)
             window.verify()
         # Modifier chords cannot be posted into an inactive window. Ask the

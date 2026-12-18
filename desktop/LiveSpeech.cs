@@ -134,9 +134,9 @@ sealed partial class Desktop
 
     void StartEarlyTranscript(Microphone source)
     {
-        if (!handsFree || !Microphone.Installed || source.QuietBlocks < 3 ||
+        if (!handsFree || !Microphone.Installed || source.QuietBlocks < 2 ||
             source.PhraseBlocks < 22 || (earlyTranscript != null &&
-            (!earlyTranscript.IsCompleted || decodingEnd == source.VoiceEnd))) return;
+            (!earlyTranscript.IsCompleted || (decodingEnd == source.VoiceEnd && decodingSound == source.LastSound)))) return;
         var wave = source.Snapshot();
         decodingSource = source;
         decodingEnd = source.VoiceEnd;
@@ -157,10 +157,10 @@ sealed partial class Desktop
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     static readonly Regex Boundary = new Regex(
-        @"[,.!?]?\s+(?:and then|then)[, ]+\s*(?=(?:open|launch|switch to|go to|visit|type|press|scroll|page|search|find|show|read|summari[sz]e|explain|describe|check|tell|what|where|how|compare|write|(?:right |double )?click|drag|hover|move the (?:cursor|mouse|pointer)|select|locate|filter|sort|highlight|translate|identify|list|navigate|which|who|when|why|is there|does this|stop listening|end session)\b)",
+        @"[,.!?]?\s+(?:and then|then)[, ]+\s*(?=(?:open|launch|switch to|go to|visit|type|press|scroll|page|next tab|previous tab|zoom in|zoom out|search|find|show|read|summari[sz]e|explain|describe|check|tell|what|where|how|compare|write|(?:right |double )?click|drag|hover|move the (?:cursor|mouse|pointer)|select|locate|filter|sort|highlight|translate|identify|list|navigate|which|who|when|why|is there|does this|stop listening|end session)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex EarlyAction = new Regex(
-        @"^(?:scroll (?:down|up)|(?:open|launch|switch to) (?:Google Chrome|Chrome|Edge|Firefox|Notepad|Calculator|File Explorer|Paint|Word|Excel|PowerPoint|VS Code|Brave|Opera|VLC))$",
+        @"^(?:scroll (?:down|up)|(?:next|previous) tab|zoom (?:in|out)|(?:open|launch|switch to) (?:Google Chrome|Chrome|Edge|Firefox|Notepad|Calculator|File Explorer|Paint|Word|Excel|PowerPoint|VS Code|Brave|Opera|VLC))$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static string[] VoiceSteps(string words)
@@ -430,13 +430,16 @@ sealed partial class Desktop
             return;
         }
         int end = source.VoiceEnd;
+        int sound = source.LastSound;
         int sessionGeneration = generation;
+        bool firstQuiet = source.QuietBlocks == 1;
         bool paused = source.QuietBlocks >= 2;
         if (paused && repeatedPartial && judged < Evidence.Pause && !judging && heardThrough == end &&
             process == null && lastPartial != null && heardSteps.Length == sentSteps.Count + 1)
             JudgePartial(lastPartial, false);
         if (probing || mode != liveMode || !ActionMode ||
-            source.PhraseBlocks < 8 || (paused ? lastProbe == end : source.PhraseBlocks < nextProbe))
+            source.PhraseBlocks < 8 || (paused ? lastProbe == end :
+                source.PhraseBlocks < nextProbe && !(firstQuiet && source.PhraseBlocks + 2 >= nextProbe)))
             return;
         nextProbe = source.PhraseBlocks + (source.PhraseBlocks >= 16 && source.PhraseBlocks < 42 ? 3 : 6);
         if (paused)
@@ -451,8 +454,14 @@ sealed partial class Desktop
                 sessionGeneration != generation || result == null)
                 return;
             source.Level();
-            if ((source.VoiceEnd != end && paused) || clock.ElapsedMilliseconds - voiceStart > 30000)
+            // Decode during the first quiet block. A result can become final
+            // only after the usual pause, with no new voice or soft syllable.
+            bool unchanged = source.VoiceEnd == end && source.LastSound == sound;
+            if ((!unchanged && paused) || clock.ElapsedMilliseconds - voiceStart > 30000)
                 return;
+            if (firstQuiet && unchanged && source.QuietBlocks >= 2 && result.Grammar == scrollPhrases)
+                paused = true;
+            if (firstQuiet && !paused) return;
             if (result.Grammar == launchGrammar)
             {
                 if (handsFree && !paused && result.Confidence >= 0.76)

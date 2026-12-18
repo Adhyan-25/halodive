@@ -346,7 +346,7 @@ def test_cli_json_is_ascii_and_works_under_a_latin1_locale(tmp_path):
     note = "Signe \u00ab Sam \u00bb, r\u00e9ponds en \u65e5\u672c\u8a9e \u2713"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LC_", "LANG", "PYTHONIOENCODING", "PYTHONUTF8"))}
     env.update(LC_ALL="en_US.ISO8859-1", LANG="en_US.ISO8859-1", PYTHONUTF8="0")
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1] / "src"), env.get("PYTHONPATH")]))
     # The app passes the note as UTF-8 argv. macOS (and Windows) Python reads
     # argv as UTF-8 whatever the locale; on Linux the locale decodes argv
     # (Latin-1, or ASCII when the locale is not installed), and a Latin-1
@@ -402,13 +402,13 @@ def test_cli_json_says_plainly_when_the_config_is_broken(tmp_path, capsys):
     assert got["error"].startswith("The brain's config file has an error")
 
 
-def test_cli_hints_when_macos_shows_the_app_under_another_name(cli, monkeypatch):
+def test_cli_hints_when_windows_shows_the_app_under_another_name(cli, monkeypatch):
     import halodive.cli as cli_module
 
     monkeypatch.setattr(cli_module, "_running_apps", lambda: [("Mail.app", "Courrier"), ("Safari.app", "Safari")])
     code, out, err = cli("add", "Mail", MAIL_NOTE)
     assert code == 0 and out == "Mail: 1 of 5 notes\n"
-    assert 'macOS shows this app as "Courrier"' in err and 'halodive notes add "Courrier"' in err
+    assert 'Windows shows this app as "Courrier"' in err and 'halodive notes add "Courrier"' in err
     assert cli("add", "Safari", "Use private windows")[2] == ""  # shown as typed: no hint
     assert cli("add", "Courrier", MAIL_NOTE)[2] == ""
 

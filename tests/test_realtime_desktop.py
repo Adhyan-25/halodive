@@ -44,6 +44,25 @@ class Duplex(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
         self.fail("Frame was blocked")
 
+    async def test_local_cache_does_not_throttle_post_action_frame(self):
+        from chatgpt_live import ChatGPTLive
+        model = ChatGPTLive()
+        model.max_fps = 0.1
+        session = realtime.Session(model)
+        sender = asyncio.create_task(session.send_frames())
+        try:
+            for n in (1, 2):
+                buf = io.BytesIO()
+                Image.new("RGB", (4, 5), (n * 50, 30, 2)).save(buf, format="JPEG")
+                model.captured.clear()
+                session.latest = dict(seq=n, ms=n * 30, image=base64.b64encode(buf.getvalue()))
+                session.frames.set()
+                await asyncio.wait_for(model.captured.wait(), 1)
+                self.assertEqual(session.seq, n)
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
     async def test_audio_and_screen_continue_during_action(self):
         await self.frame(1)
         ev = LiveEvent("tool_call", call_id="first", name="act", args={"op":"scroll","dy":360})
@@ -98,6 +117,53 @@ class Duplex(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(realtime.shortcut("type open Chrome then press enter"))
         self.assertIsNone(realtime.shortcut("open Chrome"))
         self.assertEqual(realtime.backend(dict(provider="OpenRouter",key="fixture")).max_fps,4)
+
+    def test_navigation_requires_finished_words_or_an_explicit_boundary(self):
+        for text in ("zoom in", "next tab then", "type next tab then press enter",
+                     "do not zoom in then read", "previous tab or next tab", "zoom into the picture"):
+            self.assertIsNone(realtime.shortcut(text))
+        self.assertEqual(realtime.shortcut("please previous tab then read the title"), "previous tab")
+        self.assertIsNone(realtime.navigation_key("ctrl+shift+t"))
+        self.assertIsNone(realtime.navigation_key("ctrl+alt+tab"))
+
+    async def test_tab_and_zoom_run_before_model_and_never_replay_a_key(self):
+        await self.frame(1)
+        for i, (words, chord) in enumerate((("next tab","ctrl+tab"), ("previous tab","shift+control+tab"),
+                                             ("zoom in","ctrl+equals"), ("zoom out","control+-"),
+                                             ("next tab","control+tab"))):
+            await self.server.q.put(LiveEvent("activity", active=True))
+            await self.expect("listening")
+            partial = i % 2 == 0
+            phrase = words + (" then read the heading" if partial else ".")
+            await self.server.q.put(LiveEvent("transcript_in", text=phrase, final=not partial))
+            await self.expect("heard")
+            action = await self.expect("action")
+            self.assertEqual(action["words"], words)
+            # Model echo arrives while the desktop is still handling the command.
+            await self.server.q.put(LiveEvent("tool_call", call_id=str(i), name="act",
+                                              args={"op":"press","keys":chord}))
+            await self.input.put(dict(kind="result", id=action["id"], ok=i != 2))
+            async with asyncio.timeout(2):
+                while len(self.server.results) <= i:
+                    await asyncio.sleep(.005)
+            self.assertEqual(self.server.results[-1], ("act", {"ok": i != 2}))
+            self.assertTrue(self.events.empty())
+
+    async def test_late_transcript_never_repeats_model_action(self):
+        await self.frame(1)
+        await self.server.q.put(LiveEvent("activity", active=True))
+        await self.expect("listening")
+        await self.server.q.put(LiveEvent("tool_call", call_id="earlier", name="act",
+                                          args={"op":"press","keys":"ctrl+tab"}))
+        action = await self.expect("action")
+        await self.input.put(dict(kind="result", id=action["id"], ok=True))
+        async with asyncio.timeout(2):
+            while self.session.calls:
+                await asyncio.sleep(.005)
+        await self.server.q.put(LiveEvent("transcript_in", text="Next tab", final=True))
+        await self.expect("heard")
+        self.assertFalse(self.session.early)
+        self.assertTrue(self.events.empty())
 
     async def test_one_spoken_clause_cannot_be_replayed(self):
         self.assertIsNone(realtime.spoken_clause("open Chrome","Do not open Chrome"))

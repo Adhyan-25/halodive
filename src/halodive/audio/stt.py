@@ -342,11 +342,21 @@ class WhisperCppTranscription:
                 stderr=asyncio.subprocess.PIPE,
                 **kwargs,
             )
+            # Keep draining both pipes through cancellation. Otherwise a
+            # discarded preview can keep competing with the final decode.
+            output = asyncio.create_task(proc.communicate())
             try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
+                async with asyncio.timeout(180):
+                    stdout, stderr = await asyncio.shield(output)
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                await asyncio.gather(output, return_exceptions=True)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise RuntimeError("local whisper.cpp transcription timed out after 180 seconds") from None
             self.last_ms = (time.perf_counter() - t0) * 1000
             if proc.returncode:

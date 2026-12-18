@@ -75,6 +75,45 @@ class Commands(unittest.TestCase):
         self.assertEqual([r["kind"] for r in replies],["preview","done"] * 3)
         self.assertTrue(all(r["reusable"] for r in replies[1::2]))
         self.assertEqual(replies[-2]["text"],"Press Tab")
+    def test_live_vision_streams_raw_ollama_and_chat_completions(self):
+        def chunks(raw):
+            for piece in ['{"op":"click",', '"x":240,"y":720}']:
+                if raw:
+                    yield json.dumps({"response":piece, "done":False}).encode()
+                else:
+                    yield b"data: " + json.dumps({"choices":[{"delta":{"content":piece}}]}).encode()
+            self.fail("Waited for stream termination after a complete action")
+
+        for vendor in ("Ollama", "OpenAI", "LM Studio", "Gemini", "vLLM", "OpenAI-compatible"):
+            raw = vendor == "Ollama"
+            with self.subTest(vendor=vendor), patch("urllib.request.build_opener") as build:
+                opener = build.return_value
+                response = opener.open.return_value.__enter__.return_value
+                response.headers = {"Content-Type":"application/x-ndjson" if raw else "text/event-stream"}
+                response.__iter__.return_value = chunks(raw)
+                req = dict(provider=vendor, model="qwen3-vl:2b", key="fixture", mode="Drive",
+                           text="Click the panel", live=True, endpoint="http://127.0.0.1:1234/v1")
+                self.assertEqual(planner.next_step(req,"jpeg",[]), dict(op="click",x=240,y=720))
+                self.assertTrue(json.loads(opener.open.call_args.args[0].data)["stream"])
+                response.read.assert_not_called()
+        with self.assertRaises(ValueError):
+            planner._first_proposal([b'{"response":"{"}', b'{"error":"failed"}'], ollama=True)
+
+    def test_quick_title_read_is_answer_only_and_excludes_reasoning(self):
+        req = dict(provider="Ollama", model="qwen3-vl:2b", mode="Background",
+                   live=True, text="What is the document title?")
+        with patch("urllib.request.build_opener") as build:
+            opener = build.return_value
+            response = opener.open.return_value.__enter__.return_value
+            response.read.return_value = json.dumps({"response": '{"op":"click","x":2,"y":1}'}).encode()
+            with self.assertRaises(ValueError):
+                planner.next_step(req, "jpeg", [])
+            self.assertEqual(json.loads(opener.open.call_args.args[0].data)["format"]["properties"]["op"]["enum"], ["done"])
+            for question in ("Which team had the largest gain?", "What is the title then click Save?"):
+                response.read.return_value = json.dumps({"choices":[{"message":{"content":'{"op":"done"}'}}]}).encode()
+                planner.next_step(dict(req, text=question), "jpeg", [])
+                self.assertTrue(opener.open.call_args.args[0].full_url.endswith("/chat/completions"))
+
     def test_live_stream_ends_on_first_complete_proposal(self):
         def chunks():
             for piece in ['{"op":"done","text":"a }', ' in a string"}']:

@@ -125,6 +125,8 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
         return original_combo(self, keys)
 
     def checked(self, *args, platform=None, **kw):
+        # Validate the platform before auditing the successfully constructed gate.
+        original(self, *args, platform=platform, **kw)
         self._test_platformless = platform is None
         if platform is None:
             if gate_test:
@@ -140,7 +142,6 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
                 f"a {platform} gate while the brain reads key names like {host}: "
                 f"call brain_host.as_brain_host(monkeypatch, {platform!r})"
             )
-        original(self, *args, platform=platform, **kw)
 
     monkeypatch.setattr(SafetyGate, "__init__", checked)
     monkeypatch.setattr(SafetyGate, "_combo", combo)

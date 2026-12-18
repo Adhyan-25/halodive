@@ -24,7 +24,7 @@ using UIA = System.Windows.Automation;
 using Point = System.Drawing.Point;
 
 [assembly:AssemblyTitle("Halodive")]
-[assembly:AssemblyVersion("0.0.0.0")]
+[assembly:AssemblyVersion("0.0.1.0")]
 
 namespace Halodive
 {
@@ -551,6 +551,12 @@ static class Native
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--halo")
+        {
+            SetProcessDpiAwarenessContext(new IntPtr(-4));
+            Environment.ExitCode = Desktop.HaloPrompt();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--verify-voice-lab")
         {
             try

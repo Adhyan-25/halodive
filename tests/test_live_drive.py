@@ -225,6 +225,52 @@ def test_warmup_does_not_block_local_input_or_submit_a_turn():
     session.close.assert_awaited_once()
 
 
+def test_prepared_event_loop_progresses_while_pipe_is_waiting():
+    import asyncio
+    import agent
+    worker = dive.VoiceWorker()
+    ready = threading.Event()
+    session = Mock(close=AsyncMock())
+
+    async def prepare(_):
+        asyncio.get_running_loop().call_later(.05, ready.set)
+        return session
+
+    def read():
+        assert ready.wait(2)
+        return b"next"
+
+    with patch.object(agent, "prepare_session", prepare), patch.object(sys, "stdin") as pipe:
+        pipe.buffer.readline.side_effect = read
+        try:
+            worker.prepare_planner(warm_info())
+            assert worker.read() == b"next"
+        finally:
+            worker.close()
+    session.close.assert_awaited_once()
+
+
+def test_chatgpt_vision_borrows_only_matching_live_client():
+    import agent
+    from halodive.providers import chatgpt
+    req = live(**dict(warm_info(), provider="ChatGPT", model="default"), reuseWorker=True)
+    peer = Mock()
+    session = Mock(scope=agent.live_scope(req), close=AsyncMock())
+    session.hub.sessions = [peer]
+    worker = dive.VoiceWorker()
+    worker.prepared = session
+    try:
+        with patch.object(chatgpt, "plan_json", AsyncMock(return_value='{"op":"done"}')) as plan:
+            for target in (req, dict(req, hwnd=0), dict(req, pid=999), dict(req, fullCommand=True)):
+                planner.next_step(dict(target, _chatgpt_step=worker.chatgpt_step), "YWJj", [])
+                expected = peer.desktop_provider.return_value if target is req else None
+                assert plan.await_args.kwargs["provider"] is expected
+        peer.desktop_provider.assert_called_once_with("chatgpt:")
+    finally:
+        worker.close()
+    session.close.assert_awaited_once()
+
+
 def test_prepared_planner_needs_fresh_wpf_authorization_and_same_window():
     import asyncio
     import agent

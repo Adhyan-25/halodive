@@ -195,7 +195,7 @@ def test_every_line_break_in_typed_text_asks(brk):
 @pytest.mark.parametrize(
     "platform, script",
     [
-        ("windows", 'hold cmd\nhold shift\ntype "d"\nrelease all\ndone "sent"\n'),
+        ("windows", 'hold alt\nhold shift\ntype "s"\nrelease all\ndone "sent"\n'),
         ("windows", 'hold cmd\ntype "x\\n"\nrelease all\ndone "sent"\n'),
         ("windows", 'hold alt\ntype "s"\nrelease all\ndone "sent"\n'),
         ("windows", 'hold ctrl\ntype "x\\n"\nrelease all\ndone "sent"\n'),

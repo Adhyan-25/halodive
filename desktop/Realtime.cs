@@ -35,9 +35,9 @@ sealed partial class Desktop
         liveNote.Text = vendor == "ChatGPT" ?
             "Astra uses your Codex sign-in. Fast voice can use Terra for screen questions. Speech clips, nearby voices, transcripts and window images use your ChatGPT plan." :
             realtimeChoice.IsEnabled ?
-            "Paid realtime uses " + name + " even if your usual model is free. Shares continuous audio, including nearby voices, and up to " +
+            "Paid realtime uses " + name + " even if your usual model is free. Shares microphone audio, including nearby voices, and up to " +
             (vendor == "Gemini" ? "1 changed image per second" : "4 changed images per second") +
-            ". More screen changes can cost more. Charges may apply until stopped." :
+            ". Long quiet gaps are trimmed locally. Charges may apply until stopped." :
             "Select ChatGPT, OpenRouter, OpenAI or Gemini in Models to share live audio.";
     }
 
@@ -62,6 +62,7 @@ sealed partial class Desktop
 
     sealed class Connection
     {
+        internal readonly RealtimeAudio Audio = new RealtimeAudio();
         internal Process Worker;
         internal StreamWriter Input;
         internal Queue<string> Queue = new Queue<string>();
@@ -302,7 +303,8 @@ sealed partial class Desktop
                 }
                 var question = ended && c.QuestionEnd == mic.VoiceEnd && c.QuestionSound == mic.LastSound
                     ? c.Question : null;
-                SendStream(c, new { kind = "audio", pcm = Convert.ToBase64String(pcm),
+                var packet = clips ? pcm : c.Audio.Forward(pcm, voiced && !c.MutedPhrase);
+                if (packet != null) SendStream(c, new { kind = "audio", pcm = Convert.ToBase64String(packet),
                     speaking = voiced && !c.MutedPhrase, ended, app = liveTarget.App,
                     questionPending = question != null && String.IsNullOrEmpty(quick),
                     recentScroll = RecentScroll(), verifying = ended && c.Candidate != null && !c.Candidate.IsCompleted,

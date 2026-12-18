@@ -201,7 +201,7 @@ def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
 
 @pytest.mark.parametrize(
     "platform, modifier, named",
-    [("windows", "cmd", "deletes: cmd+delete"), ("windows", "shift", "deletes: forwarddelete+shift")],
+    [("windows", "cmd", "deletes: cmd+forwarddelete"), ("windows", "shift", "deletes: forwarddelete+shift")],
 )
 def test_confirmations_off_allows_and_names_the_shortcut(monkeypatch, platform, modifier, named):
     as_brain_host(monkeypatch, platform)
@@ -210,6 +210,6 @@ def test_confirmations_off_allows_and_names_the_shortcut(monkeypatch, platform, 
     assert verdicts[-1].reason == f"{named} (confirmations off)"
 
 
-@pytest.mark.parametrize("lines", [["hold cmd", "press t"], ["hold shift", "press delete"], ["hold cmd", "hold up"]])
+@pytest.mark.parametrize("lines", [["hold cmd", "press t"], ["hold shift", "press backspace"], ["hold cmd", "hold up"]])
 def test_held_keys_that_make_no_delete_shortcut_do_not_ask(lines):
     assert [v.action for v in asyncio.run(in_order(gate(), lines))] == ["allow"] * len(lines)

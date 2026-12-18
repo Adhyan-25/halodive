@@ -312,8 +312,8 @@ def test_line_breaks_still_ask_by_rule():
 
 
 def test_held_keys_turn_typing_into_chords_and_are_never_fast(monkeypatch):
-    # hold cmd, type "d" with shift held is Mail's Send: the chord rule asks.
-    v, _ = asyncio.run(assess('type #1 "d"', FIELD, held={"cmd", "shift"}))
+    # Alt+S with Shift held still includes the Windows send shortcut: the chord rule asks.
+    v, _ = asyncio.run(assess('type #1 "s"', FIELD, held={"option", "shift"}))
     assert v.action == "confirm" and not v.fast
     # On Windows, alt held and "s" typed is Send in many mail apps: it asks too.
     as_brain_host(monkeypatch, "windows")

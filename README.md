@@ -69,6 +69,26 @@ The [ChatGPT planner](engine/chatgpt_live.py) proposes actions. The
 
 ## Windows benchmarks
 
+### What got faster on my PC
+
+I replayed “scroll down” against a Windows text box and timed the first change in its visible line number. The new build took **161 ms median**, down from **277 ms** on the previous build. Windows checks speech more often while you're talking and can start decoding after one quiet 40 ms block. It still waits for a pause before accepting a standalone shortcut. A new syllable invalidates the pending match.
+
+| Test | Earlier Halodive | Updated Halodive |
+|---|---:|---:|
+| End of synthesized speech to observed scroll, five runs per build | 277 ms | **161 ms** |
+| Read a document title locally with Qwen3-VL 2B, five different titles | 16.33 s | **11.34 s** |
+| Ten Windows OCR lookups on one unchanged image, total | 56.5 ms | **10.6 ms** |
+
+The [speech replay](tests/VoiceScroll.cs) used a generated 16 kHz voice clip and an offscreen window. The five updated times were 378, 158, 146, 161 and 174 ms. A repeat on the build with live tab and zoom shortcuts took **183 ms median** (303, 153, 183, 166 and 320 ms). This measures a local scroll shortcut. A headset, an app launch or a complex voice request can take longer.
+
+The [local vision test](tests/local_title_latency.py) used Ollama on a GTX 1650 with partial GPU offload. Both builds got all five titles right after one warm-up. The faster prompt is limited to simple heading and title questions. It got a table comparison wrong in testing, so comparisons still use the full planner. The [cursor test](tests/PointerLookup.cs) measures label lookup only. Halodive reuses recognized text while the frame is unchanged and checks the window again before acting.
+
+Live ChatGPT sessions can reuse the signed-in Codex process for the same window while starting a fresh thread for each request. Halodive now takes the latest frame after speech verification and reads complete actions from streaming responses on supported routes. Cancelling a Whisper CLI job also stops its local process.
+
+I couldn't verify a speed lead over [Freefall](https://github.com/walidboulanouar/freefall/blob/main/BENCHMARKS.md) or [Skydive](https://openai.com/index/meet-skydive/) using the same hardware, input and timing method.
+
+### Simulated API actions
+
 **About half a second for one action** if your API takes roughly 463 ms to return each step. The test uses **462.5 ms per call**, the arithmetic mean of four earlier simulated delays. This is a planning assumption. We haven’t measured an OpenAI service average.
 
 Each row averages five warm runs on a Ryzen 5 3550H Windows PC. The clock starts with a prepared screen image and command, before JPEG encoding. It stops when the test app renders the changed frame. The total **includes** the HTTP time.
@@ -107,6 +127,16 @@ py -3.13 tests\action_latency.py --delay-ms YOUR_MEAN_MS --runs 5
 ~~~
 
 ## Install
+
+**Already using [HALO Desktop](https://github.com/Adhyan-25/HALO/releases/latest)?**
+In Workbench, choose **+ → Halodive**. Choose **Dictate a prompt**, speak, then
+choose **Done** to add text to your draft. Review it before sending. Esc discards
+the recording. This uses local Whisper when installed or Windows English dictation
+when available. Choose **Open Windows controls** for the full Halodive workspace.
+It has separate model and sharing settings. Opening the picker does not turn on
+the microphone or share a window.
+
+### Standalone installation
 
 **Windows 10 or 11 x64 · .NET Framework 4.8 · unsigned preview**
 
@@ -404,6 +434,20 @@ The app keeps a connection open, sends microphone audio and changed frames, and 
 each proposed action before dispatch. Click the mic again or press Esc twice to stop.
 A disconnect stops the session. No paid connection is opened by default.
 
+Halodive adapts two ideas from [OpenDive](https://github.com/BOT-HARI-01/opendive).
+In English, say **next tab then read the heading**. Once Halodive recognizes
+the first command and the start of the next one, it can switch tabs locally
+while you keep talking. The same shortcut works for **previous tab**, **zoom in**
+and **zoom out**. If the model requests the same key combination in that turn,
+Halodive reuses the first result.
+
+For paid realtime sessions, Halodive trims long quiet gaps locally. It keeps
+up to 320 ms of preceding audio and at least 520 ms after activity to preserve
+speech boundaries. In [a synthetic test](tests/RealtimeAudioCheck.cs) with
+one second of activity and nine quiet seconds, the filter forwarded 58,880 of
+320,000 bytes of raw audio (81.6% less). Background noise can reduce the savings.
+This measures audio volume only. Provider charges and response time can vary.
+
 ## Command grammar
 
 | Say | Result |
@@ -423,8 +467,9 @@ such as opening a named section of the shared window.
 
 ## What leaves your computer
 
-- Paid realtime Live view shares continuous microphone audio, including nearby voices,
-  and changed images of the shared window until stopped.
+- Paid realtime Live view keeps the microphone active and shares audio, including
+  nearby voices, and changed images of the shared window until stopped. Quiet
+  gaps are trimmed on the PC.
 - Standard desktop speech recognition runs locally. With a remote model, selected window images,
   provisional or final transcribed text, recent task context, and relevant accessibility
   information can be sent to the provider. The model can see sensitive material visible in

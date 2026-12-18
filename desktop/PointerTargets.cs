@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -225,13 +226,27 @@ sealed class PointerRequest
 
     static OcrEngine ocr;
     static readonly SemaphoreSlim OcrSlot = new SemaphoreSlim(1);
-    async Task<Candidate> ReadText(Bitmap frame)
+    // WindowFeed preserves the same immutable string for unchanged pixels.
+    // Drop the OCR index automatically when that frame is no longer in use.
+    sealed class TextIndex
     {
+        internal readonly Dictionary<string,List<Point>> Labels = new Dictionary<string,List<Point>>();
+        internal int Width, Height;
+    }
+    static readonly ConditionalWeakTable<string,TextIndex> TextByFrame = new ConditionalWeakTable<string,TextIndex>();
+
+    async Task<TextIndex> ReadText(string image)
+    {
+        TextIndex cached;
+        if (TextByFrame.TryGetValue(image, out cached)) return cached;
         if (Name.Length < 2 || !OcrSlot.Wait(0)) return null;
         try
         {
+            if (TextByFrame.TryGetValue(image, out cached)) return cached;
             if (ocr == null) ocr = OcrEngine.TryCreateFromUserProfileLanguages();
             if (ocr == null) return null;
+            using (var stream = new MemoryStream(Convert.FromBase64String(image)))
+            using (var frame = new Bitmap(stream))
             using (var input = new SoftwareBitmap(BitmapPixelFormat.Bgra8, frame.Width, frame.Height, BitmapAlphaMode.Ignore))
             using (var writer = new DataWriter())
             {
@@ -244,17 +259,22 @@ sealed class PointerRequest
                     catch (Exception e) { ready.TrySetException(e); }
                 };
                 var result = await ready.Task;
-                var points = new List<Point>();
+                var index = new TextIndex { Width=frame.Width, Height=frame.Height };
                 foreach (var line in result.Lines)
                 {
                     // Exact complete lines only. Substrings of instructions
                     // and nearby labels must never become click coordinates.
-                    if (Clean(line.Text) != Name || line.Words.Count == 0) continue;
+                    var label = Clean(line.Text);
+                    if (label.Length < 2 || line.Words.Count == 0) continue;
+                    List<Point> points;
+                    if (!index.Labels.TryGetValue(label, out points))
+                        index.Labels[label] = points = new List<Point>();
                     var first = line.Words[0].BoundingRect;
                     var last = line.Words[line.Words.Count-1].BoundingRect;
                     points.Add(new Point((int)((first.Left + last.Right)/2), (int)((first.Top + last.Bottom)/2)));
                 }
-                return Unique(points, "Windows OCR");
+                TextByFrame.Add(image, index);
+                return index;
             }
         }
         finally { OcrSlot.Release(); }
@@ -366,14 +386,29 @@ sealed class PointerRequest
         }
         if (hit == null)
         {
-            using (var stream = new MemoryStream(Convert.FromBase64String(image)))
-            using (var frame = new Bitmap(stream))
+            int fw, fh;
+            if (ColorName == null)
             {
-                hit = ColorName == null ? await ReadText(frame) : ByColor(frame);
-                if (hit == null) return null;
-                hit.Center = new Point((int)((hit.Center.X + 0.5)*width/frame.Width),
-                                       (int)((hit.Center.Y + 0.5)*height/frame.Height));
+                var index = await ReadText(image);
+                List<Point> points;
+                if (index == null || !index.Labels.TryGetValue(Name, out points)) return null;
+                hit = Unique(points, "Windows OCR");
+                fw = index.Width;
+                fh = index.Height;
             }
+            else
+            {
+                using (var stream = new MemoryStream(Convert.FromBase64String(image)))
+                using (var frame = new Bitmap(stream))
+                {
+                    hit = ByColor(frame);
+                    fw = frame.Width;
+                    fh = frame.Height;
+                }
+            }
+            if (hit == null) return null;
+            hit.Center = new Point((int)((hit.Center.X + 0.5)*width/fw),
+                                   (int)((hit.Center.Y + 0.5)*height/fh));
         }
         if (hit.Ambiguous) return new Result { Ambiguous=true };
         return new Result { Frame=image, Source=hit.Source, Width=width, Height=height,

@@ -18,7 +18,10 @@ class VoiceTurns(unittest.IsolatedAsyncioTestCase):
         self.stream = self.model.events()
         self.frame = Frame(b"fixture", 16, 16, 0, seq=1)
         await self.model.send_frame(self.frame)
-        self.addAsyncCleanup(self.stream.aclose)
+        self.addAsyncCleanup(self.close_stream)
+
+    async def close_stream(self):
+        await self.stream.aclose()
 
     def feed(self, n, ended=False):
         for i in range(n):
@@ -116,6 +119,30 @@ class VoiceTurns(unittest.IsolatedAsyncioTestCase):
         self.model.propose = AsyncMock(return_value={"op":"scroll","dy":360,"more":True})
         self.feed(4, ended=True)
         self.assertEqual((await self.event()).kind, "turn_complete")
+
+    async def test_use_latest_frame_after_speech_decode_without_retry(self):
+        self.model.reader = "reader"
+        self.model.propose = AsyncMock(return_value={"op":"reply", "text":"Lake"})
+        self.model.feed_phrase(b"voice", True, True, question_pending=True)
+        await self.event()
+        decoding = asyncio.Event()
+        phrase = self.model.active
+        wait = phrase.verified.wait
+
+        async def signal():
+            decoding.set()
+            await wait()
+
+        phrase.verified.wait = signal
+        response = asyncio.create_task(self.event())
+        await asyncio.wait_for(decoding.wait(), 1)
+        newer = Frame(b"next", 16, 16, 1, seq=2)
+        await self.model.send_frame(newer)
+        phrase.transcript = "Which team won?"
+        phrase.verified.set()
+        self.assertEqual((await response).text, "Lake")
+        self.model.propose.assert_awaited_once()
+        self.assertIs(self.model.propose.await_args.args[1], newer)
 
     async def test_stale_frame_is_replanned(self):
         self.feed(18, ended=True)

@@ -151,9 +151,9 @@ def test_hold_return_on_the_focused_send_button_asks(monkeypatch):
 @pytest.mark.parametrize(
     "platform, script",
     [
-        ("windows", 'hold cmd\npress return\nrelease cmd\ndone "sent"\n'),
-        ("windows", 'hold cmd\nhold return\nrelease all\ndone "sent"\n'),
-        ("windows", 'hold cmd\nhold shift\npress d\nrelease all\ndone "sent"\n'),
+        ("windows", 'hold rightctrl\npress return\nrelease rightctrl\ndone "sent"\n'),
+        ("windows", 'hold rightctrl\nhold return\nrelease all\ndone "sent"\n'),
+        ("windows", 'hold alt\nhold shift\npress s\nrelease all\ndone "sent"\n'),
         ("windows", 'hold ctrl\npress return\nrelease ctrl\ndone "sent"\n'),
         ("windows", 'hold ctrl\nhold return\nrelease all\ndone "sent"\n'),
         ("windows", 'hold alt\npress s\nrelease all\ndone "sent"\n'),

@@ -57,11 +57,29 @@ static class PointerLookup
             var text = Find("Click Export",bmp);
             Check(text != null && !text.Ambiguous && text.Source == "Windows OCR", "single OCR label");
             Check(Find("Click port",bmp) == null, "no partial label");
+            using (var encoded = new MemoryStream())
+            {
+                CheckRepeatedLabels(bmp, encoded);
+            }
             g.DrawString("Export",font,Brushes.Black,55,210);
             var labels = Find("Click Export",bmp);
             Check(labels != null && labels.Ambiguous && labels.Action == null, "duplicate OCR label");
         }
         Console.WriteLine("PASS  Routing, click variants, scaling, duplicate colors, Windows OCR and ambiguous labels.");
+    }
+
+    static void CheckRepeatedLabels(Bitmap bmp, MemoryStream encoded)
+    {
+        bmp.Save(encoded, ImageFormat.Png);
+        string frame = Convert.ToBase64String(encoded.ToArray());
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 10; i++)
+        {
+            var hit = PointerRequest.Parse(i % 2 == 0 ? "Click Export" : "Click port")
+                .Resolve(null, frame, bmp.Width, bmp.Height).GetAwaiter().GetResult();
+            Check(i % 2 == 0 ? hit != null && !hit.Ambiguous : hit == null, "exact OCR lookup");
+        }
+        Console.WriteLine("Ten lookups on one frame: {0:F1} ms", timer.Elapsed.TotalMilliseconds);
     }
 }
 }

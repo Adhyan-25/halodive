@@ -50,7 +50,9 @@ try {
     Copy-Item -LiteralPath "docs\benchmarks\action-latency.csv","docs\benchmarks\api-latency.csv","docs\benchmarks\realtime-simulation.csv","docs\benchmarks\terra-fast.csv","docs\benchmarks\screen-questions.csv" -Destination $report.FullName
     $media = New-Item -ItemType Directory -Path (Join-Path $Destination "docs\media") -Force
     Copy-Item -LiteralPath "docs\media\halodive-api.gif" -Destination $media.FullName
-    foreach ($example in @("tests\api_latency.py","tests\action_latency.py","engine\planner.py",
+    foreach ($example in @("tests\api_latency.py","tests\action_latency.py","tests\local_title_latency.py",
+                           "tests\VoiceScroll.cs","tests\PointerLookup.cs","tests\RealtimeAudioCheck.cs",
+                           "tests\HaloPromptCheck.cs","desktop\RealtimeAudio.cs","engine\planner.py",
                            "engine\dive.py","engine\windows.py","engine\grammar.py","engine\decider.py",
                            "engine\launcher.py","engine\addresses.py","engine\packets.py")) {
         $folder = New-Item -ItemType Directory -Path (Join-Path $Destination (Split-Path $example)) -Force

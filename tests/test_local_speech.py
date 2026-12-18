@@ -20,6 +20,46 @@ from halodive.config import Config
 SPEC = "whisper:small"
 
 
+def test_cancelled_whisper_cpp_reaps_process_and_drains_pipes(monkeypatch, tmp_path):
+    from halodive.audio.stt import WhisperCppTranscription
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    folder = tmp_path / "Halodive" / "voice"
+    folder.mkdir(parents=True)
+    (folder / "whisper-cli.exe").touch()
+    (folder / "base.en.bin").touch()
+
+    async def run():
+        started, killed, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class Child:
+            returncode = None
+
+            async def communicate(self):
+                started.set()
+                await killed.wait()
+                drained.set()
+                return b"", b""
+
+            def kill(self):
+                killed.set()
+
+        async def launch(*args, **kwargs):
+            return Child()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+        worker = WhisperCppTranscription("en")
+        task = asyncio.create_task(worker.transcribe(bytes(3200), 16000))
+        async with asyncio.timeout(2):
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert killed.is_set() and drained.is_set()
+
+    asyncio.run(run())
+
+
 @pytest.fixture
 def files(monkeypatch, tmp_path):
     data = {"a.onnx": b"a" * 5000, "vocab.txt": b"b" * 10}

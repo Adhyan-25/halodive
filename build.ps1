@@ -97,6 +97,7 @@ $refs += @("System.Runtime.dll","System.Runtime.WindowsRuntime.dll","$meta\Windo
            "$meta\Windows.Globalization.winmd")
 $argsList = $refs | ForEach-Object { "/reference:$_" }
 $files = (Get-ChildItem "$PSScriptRoot\desktop\*.cs").FullName
+$argsList += "/resource:$PSScriptRoot\desktop\Halo.xaml,haloPrompt"
 & "$fx\csc.exe" /nologo /optimize+ /platform:x64 /target:winexe /codepage:65001 "/win32icon:$icon" "/resource:$halo,halo" "/resource:$runtime,engine" "/resource:$PSScriptRoot\desktop\Shell.xaml,shell" "/out:$Destination\Halodive.exe" @argsList @files
 if ($LASTEXITCODE) { throw 'Build failed.' }
 Copy-Item -LiteralPath "$PSScriptRoot\desktop\halodive.cmd" -Destination "$Destination\halodive.cmd"

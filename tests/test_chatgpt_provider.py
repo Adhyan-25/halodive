@@ -507,6 +507,37 @@ def note(method, **params):
     return {"method": method, "params": {"threadId": "T", "turnId": "U", **params}}
 
 
+def test_desktop_questions_share_startup_but_not_threads(tmp_path, monkeypatch):
+    from halodive.server.session import Session
+
+    async def turn(t):
+        await t.from_codex.put(note("item/agentMessage/delta", delta='{"op":"done","text":"Lake"}'))
+        await t.from_codex.put(note("turn/completed", turn={"id":"U", "status":"completed"}))
+
+    async def consume(provider):
+        cfg = Config(provider="chatgpt:", data_dir=str(tmp_path))
+        cfg.desktop_live = True
+        session = Session(cfg)
+        provider.workdir = str(tmp_path / "chatgpt-workdir")
+        with monkeypatch.context() as patch:
+            patch.setattr(chatgpt, "create", lambda *args: provider)
+            await session.warm_provider()
+        assert session.desktop_provider("chatgpt:other") is None
+        for question in ("Which team gained most?", "What is the last row?"):
+            bound = session.desktop_provider(cfg.provider)
+            assert bound is not None
+            reply = await chatgpt.plan_json("fixture", question, FRAME, provider=bound)
+            assert json.loads(reply)["text"] == "Lake"
+        await chatgpt.close_all()
+        assert session.desktop_provider(cfg.provider) is None
+
+    _, transport = run_memory(turn, consume)
+    methods = [m.get("method") for m in transport.sent]
+    assert methods.count("initialize") == methods.count("mcpServerStatus/list") == 1
+    threads = [m["params"] for m in transport.sent if m.get("method") == "thread/start"]
+    assert len(threads) == 2 and all(p["ephemeral"] and p["sandbox"] == "read-only" for p in threads)
+
+
 def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     async def turn(t):
         await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))
