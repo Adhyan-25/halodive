@@ -55,8 +55,3 @@ Start-Process .\dist\Halodive.exe -ArgumentList '--self-test preview.png' -Wait 
 
 Close any running instance first. The voice-scroll test speaks “scroll down” into an in-memory stream and checks that the packaged app scrolls a disposable Windows control before release and keeps the same position after release. Run .\tests\voice-scroll.ps1 --chrome to actually launch Chrome with synthesized speech. The self-test renders the desktop and settings, captures its own window, loads dictation grammar if available and runs a packaged offline preview. Engine tests use a disposable off-screen Windows edit control. They do not contact providers.
 
-## Source
-
-The WPF desktop owns selection, approvals, dictation and capture. The per-task worker speaks JSON over redirected pipes. No resident server or external checkout is required.
-
-The command grammar, address checks and input packets adapt code from [Freefall](https://github.com/walidboulanouar/freefall/tree/b015caacb838178b6cb7855e0b2e413e052725a5/src/freefall) under the [MIT license](LICENSE). The runtime includes the Python Software Foundation license. Continuous audio/video streaming to a model, MCP and accessibility-tree navigation are outside this preview.
