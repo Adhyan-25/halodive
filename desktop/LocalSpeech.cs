@@ -50,7 +50,7 @@ sealed partial class Desktop
                     ready.Result == null || !ready.Result.Contains("\"ready\":true")) return null;
                 var wave = clip as MemoryStream;
                 if (wave == null || wave.Length > 1400000) return null;
-                input.WriteLine(codec.Serialize(new {wave = Convert.ToBase64String(wave.ToArray()), preview}));
+                input.WriteLine(codec.Serialize(new {wave = Microphone.EncodeWaveBase64(wave), preview}));
                 var reply = child.StandardOutput.ReadLineAsync();
                 if (!reply.Wait(30000) || reply.Result == null) { Dispose(); return null; }
                 var data = codec.Deserialize<Dictionary<string,object>>(reply.Result);

@@ -236,37 +236,66 @@ sealed class Microphone : IDisposable
             throw new Exception("Speech was too short.");
         if (n < 6400 || n > capacity)
             throw new Exception("Hold the button while speaking.");
-        byte[] pcm = new byte[n];
-        Marshal.Copy(buffer + offset, pcm, 0, n);
+        return EncodePcm(buffer + offset, n);
+    }
+
+    // Keep one exact WAV buffer: the UI thread snapshots the native recording
+    // before reuse, then normalizes PCM in place and leaves both pads zero.
+    internal static MemoryStream EncodePcm(IntPtr source, int n)
+    {
+        if (n < 6400 || n > capacity || (n & 1) != 0)
+            throw new ArgumentOutOfRangeException("n", "Expected complete PCM16 samples within microphone capacity.");
+        const int headerBytes = 44, leadingQuiet = 3200;
+        int padded = Math.Max(48000, n + 9600);
+        var wave = new byte[headerBytes + padded];
+        int start = headerBytes + leadingQuiet;
+        int end = start + n;
+        Marshal.Copy(source, wave, start, n);
+
         int peak = 0;
-        for (int i = 0; i < n; i += 2)
-            peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(pcm, i)));
+        for (int i = start; i < end; i += 2)
+        {
+            int sample = (short)(wave[i] | wave[i + 1] << 8);
+            peak = Math.Max(peak, Math.Abs(sample));
+        }
         if (peak < 90)
             throw new Exception("No microphone signal. Check Settings and mute.");
         double gain = Math.Min(15, 26000.0 / peak);
-        var stream = new MemoryStream();
-        var writer = new BinaryWriter(stream);
-        int padded = Math.Max(48000, n + 9600);
-        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
-        writer.Write(36 + padded);
-        writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-        writer.Write(16);
-        writer.Write((short)1);
-        writer.Write((short)1);
-        writer.Write(16000);
-        writer.Write(32000);
-        writer.Write((short)2);
-        writer.Write((short)16);
-        writer.Write(Encoding.ASCII.GetBytes("data"));
-        writer.Write(padded);
-        writer.Write(new byte[3200]);
-        for (int i = 0; i < n; i += 2)
-            writer.Write((short)(BitConverter.ToInt16(pcm, i) * gain));
-        writer.Write(new byte[padded - n - 3200]);
-        writer.Flush();
+        for (int i = start; i < end; i += 2)
+        {
+            int sample = (short)(wave[i] | wave[i + 1] << 8);
+            short normalized = (short)(sample * gain);
+            wave[i] = unchecked((byte)normalized);
+            wave[i + 1] = unchecked((byte)(normalized >> 8));
+        }
+
+        var stream = new MemoryStream(wave, 0, wave.Length, true, true);
+        using (var writer = new BinaryWriter(stream, Encoding.ASCII, true))
+        {
+            writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+            writer.Write(36 + padded);
+            writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+            writer.Write(16);
+            writer.Write((short)1);
+            writer.Write((short)1);
+            writer.Write(16000);
+            writer.Write(32000);
+            writer.Write((short)2);
+            writer.Write((short)16);
+            writer.Write(Encoding.ASCII.GetBytes("data"));
+            writer.Write(padded);
+        }
         stream.Position = 0;
         return stream;
     }
+    internal static string EncodeWaveBase64(MemoryStream wave)
+    {
+        ArraySegment<byte> buffer;
+        return wave.TryGetBuffer(out buffer)
+            ? Convert.ToBase64String(buffer.Array, buffer.Offset, buffer.Count)
+            : Convert.ToBase64String(wave.ToArray());
+    }
+
     public void Dispose()
     {
         if (replay != null) replay.Dispose();

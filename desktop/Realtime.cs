@@ -63,6 +63,7 @@ sealed partial class Desktop
     sealed class Connection
     {
         internal readonly RealtimeAudio Audio = new RealtimeAudio();
+        internal RealtimePreview Preview;
         internal Process Worker;
         internal StreamWriter Input;
         internal Queue<string> Queue = new Queue<string>();
@@ -89,6 +90,7 @@ sealed partial class Desktop
         stream = null;
         if (c == null) return;
         poll.Interval = TimeSpan.FromMilliseconds(35);
+        c.Preview.Cancel();
         c.Queue.Clear();
         c.Image = null;
         if (c.Worker != null)
@@ -132,7 +134,14 @@ sealed partial class Desktop
     async void BeginStream()
     {
         if (stream != null || !RealtimeEnabled || !LiveFor(liveTarget)) return;
-        var c = stream = new Connection();
+        var c = new Connection();
+        c.Preview = new RealtimePreview(w.Dispatcher, text =>
+        {
+            if (stream != c) return;
+            try { Status(text); }
+            catch (Exception) { StreamFailure(c); }
+        });
+        stream = c;
         try
         {
             poll.Interval = TimeSpan.FromMilliseconds(15);
@@ -157,6 +166,14 @@ sealed partial class Desktop
                 var e = json.Deserialize<Dictionary<string,object>>(line);
                 string kind = (string)e["kind"];
                 string text = e.ContainsKey("text") ? (string)e["text"] : "";
+                if (kind == "partial")
+                {
+                    c.Preview.Offer(text);
+                    continue;
+                }
+                bool cancelsActiveCall = kind == "cancel" && (string)e["id"] == c.ActiveCall;
+                c.Preview.BeforeEvent(kind, cancelsActiveCall);
+                if (stream != c) return;
                 if (kind == "ready")
                 {
                     c.Ready = true;
@@ -166,7 +183,7 @@ sealed partial class Desktop
                 }
                 else if (kind == "stop") { Stop(); return; }
                 else if (kind == "action") StreamAction(c,e);
-                else if (kind == "cancel" && (string)e["id"] == c.ActiveCall)
+                else if (cancelsActiveCall)
                 {
                     c.ActiveCall = null;
                     CancelCurrentAction();
@@ -186,7 +203,6 @@ sealed partial class Desktop
                     Silence();
                     Status("Listening · " + liveVendor);
                 }
-                else if (kind == "partial") Status(text);
                 else if (kind == "reply")
                 {
                     Log("Halodive",text);
