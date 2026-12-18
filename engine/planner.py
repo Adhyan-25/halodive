@@ -16,6 +16,10 @@ ENDPOINTS = {
 }
 
 
+def _loopback_http(parsed):
+    return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+
+
 def compatible_base(endpoint):
     from urllib.parse import urlsplit
     raw = (endpoint or "").strip().rstrip("/")
@@ -23,8 +27,7 @@ def compatible_base(endpoint):
     if (not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment
             or "\\" in raw or any(ord(c) <= 32 for c in raw)
             or parsed.port == 0
-            or not (parsed.scheme == "https" or
-                    (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}))):
+            or not (parsed.scheme == "https" or _loopback_http(parsed))):
         raise ValueError("Use an HTTPS or loopback API base URL without credentials, query or fragment.")
     return raw
 
@@ -182,13 +185,14 @@ def _first_proposal(stream, *, ollama=False):
     raise ValueError("Incomplete vision stream.")
 
 
-def _planner_opener(vendor):
+def _planner_opener(url):
     import urllib.request as http
+    from urllib.parse import urlsplit
 
-    if vendor == "Ollama":
-        # This vendor has fixed loopback HTTP endpoints. Do not load the TLS
-        # certificate store per local turn, honor ambient proxies, or follow
-        # redirects. Keep normal HTTP error status handling and streaming.
+    if _loopback_http(urlsplit(url)):
+        # Direct HTTP to a local model never needs HTTPS certificates. Avoid
+        # loading the system CA store per turn; still refuse redirects, ignore
+        # ambient proxies, and preserve error statuses and streaming.
         opener = http.OpenerDirector()
         for handler in (http.HTTPHandler(), http.HTTPDefaultErrorHandler(), http.HTTPErrorProcessor()):
             opener.add_handler(handler)
@@ -318,7 +322,7 @@ def _request_step(req, image, previous):
 
     request = http.Request(url, json.dumps(body).encode(), headers)
     try:
-        opener = _planner_opener(vendor)
+        opener = _planner_opener(url)
         timeout = 150 if vendor == "Ollama" else 60
         if req.get("live") and vendor == "OpenRouter":
             timeout = 10
