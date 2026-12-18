@@ -5,7 +5,8 @@ import io
 import os
 from pathlib import Path
 import re
-from statistics import median
+from statistics import mean, median
+from contextlib import contextmanager
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -43,11 +44,16 @@ def measure(provider, model, runs, simulated=False):
             raise SystemExit("Trial %d failed the answer check. No median reported." % (trial + 1))
         name = "Synthetic GPT API" if simulated else provider
         print(f"{name} {model} trial {trial + 1}: {times[-1]:.1f} ms", flush=True)
-    print(f"Median: {median(times):.1f} ms ({runs} correct answers)")
+    print(f"Mean: {mean(times):.1f} ms | Median: {median(times):.1f} ms ({runs} correct answers)")
     return times
 
 
-def simulate(runs):
+# Equal weight for the four response budgets in the original sweep.
+AVERAGE_DELAY_MS = mean((100, 250, 500, 1000))
+
+
+@contextmanager
+def simulated_api(delay_ms=AVERAGE_DELAY_MS):
     """Exercise the HTTP client on loopback. The peer supplies the answer and delay."""
     import json
     import threading
@@ -66,7 +72,7 @@ def simulate(runs):
                 self.send_error(400)
                 return
             time.sleep(self.server.delay_ms / 1000)
-            answer = json.dumps({"op": "done", "text": "Lake"})
+            answer = json.dumps(self.server.proposal)
             payload = json.dumps({"choices": [{"message": {"content": answer}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -80,10 +86,9 @@ def simulate(runs):
         thread.start()
         try:
             with patch.dict(planner.ENDPOINTS, OpenAI=endpoint):
-                for delay in (100, 250, 500, 1000):
-                    server.delay_ms = delay
-                    print(f"Simulated response delay: {delay} ms")
-                    measure("OpenAI", "fixture", runs, simulated=True)
+                server.delay_ms = delay_ms
+                server.proposal = {"op": "done", "text": "Lake"}
+                yield server
         finally:
             server.shutdown()
             thread.join()
@@ -98,7 +103,9 @@ if __name__ == "__main__":
     if not 1 <= args.runs <= 50:
         parser.error("Choose 1 to 50 runs.")
     if args.provider == "simulation":
-        simulate(args.runs)
+        with simulated_api():
+            print(f"Assumed service delay: {AVERAGE_DELAY_MS} ms")
+            measure("OpenAI", "fixture", args.runs, simulated=True)
     elif not args.model:
         parser.error("Choose a model with --model.")
     else:

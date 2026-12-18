@@ -13,10 +13,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/halodive-api.gif" width="800" alt="Halodive asks which team had the largest gain. The example assumes a one-second API response.">
+  <img src="docs/media/halodive-api.gif" width="800" alt="Halodive asks which team had the largest gain. The timer illustrates the assumed API delay.">
 </p>
 
-**Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. Its one-second API delay is illustrative. See the [direct API benchmark](#windows-benchmarks) for measured results.
+**Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. The GIF illustrates the API wait. The [action benchmark](#windows-benchmarks) also includes the work to carry out a command.
 
 ## Where Halodive shines
 
@@ -58,43 +58,41 @@ The [ChatGPT planner](engine/chatgpt_live.py) proposes actions. The
 
 ## Windows benchmarks
 
-### Direct API response time
+**About half a second for one action** if your API takes roughly 463 ms to return each step. The test uses **462.5 ms per call**, the arithmetic mean of four earlier simulated delays. This is a planning assumption. We haven’t measured an OpenAI service average.
 
-Halodive sends a generated three-row table and asks which team gained the most. The timer starts immediately before the HTTP request and stops after the response body is read and decoded. This includes connection, transfer and model time. It excludes microphone input, transcription, image preparation, ChatGPT sign-in routing, desktop rendering and action execution.
+Each row averages five warm runs on a Ryzen 5 3550H Windows PC. The clock starts with a prepared screen image and command, before JPEG encoding. It stops when the test app renders the changed frame. The total **includes** the HTTP time.
 
-| Vision API | Trial 1 | Trial 2 | Trial 3 | Median |
-| --- | ---: | ---: | ---: | ---: |
-| Ollama on Windows · Qwen3-VL 2B | 30.143 s | 3.894 s | 4.121 s | **4.121 s** |
+| Task | API calls | Mean HTTP time | Mean time to result |
+| --- | ---: | ---: | ---: |
+| Move a virtual cursor onto Details | 1 | 465 ms | **493 ms** |
+| Click Details and display confirmation | 1 | 465 ms | **499 ms** |
+| Scroll down three rows | 1 | 465 ms | **500 ms** |
+| Type “Halodive benchmark” | 1 | 467 ms | **513 ms** |
+| 2048-style board · one legal move | 1 | 465 ms | **497 ms** |
+| 2048-style board · ten consecutive moves | 10 | 4.654 s | **5.014 s** |
 
-The [three local requests](docs/benchmarks/api-latency.csv) all returned Lake, the correct answer. The first request can include model loading. These results are for one Ryzen 5 3550H PC. They do not predict cloud response times. A signed-in ChatGPT run uses a different route and cannot establish GPT-6.1 Terra API latency.
+**How to read this.** Halodive’s OpenAI client sends an image to a local test server that returns a scripted action after the fixed delay. Halodive validates the action and sends Windows messages to a private offscreen control. The pointer test uses Halodive’s movement packets to draw a virtual cursor. Each trial checks that the rendered pixels changed.
 
-### Synthetic GPT API benchmark
+The tile test uses a fixed starting board, deterministic spawns and one request per move. It measures turn speed. It doesn’t test GPT’s strategy or estimate time to win. Speech recognition, screen capture, approvals, app-specific animations and physical display refresh are outside the timer. Everyday shortcuts can skip the API entirely.
 
-With a **500 ms** simulated service delay, Halodive received the response in **502.5 ms** at the median. The one-second scenario matches the assumption shown in the GIF.
+[Raw results for all 30 trials](docs/benchmarks/action-latency.csv) · [Windows test code](tests/action_latency.py)
 
-| Assumed service delay | Trial 1 | Trial 2 | Trial 3 | Median HTTP time |
-| ---: | ---: | ---: | ---: | ---: |
-| 100 ms | 103.3 ms | 103.0 ms | 102.8 ms | **103.0 ms** |
-| 250 ms | 252.8 ms | 252.6 ms | 252.4 ms | **252.6 ms** |
-| 500 ms | 502.5 ms | 503.9 ms | 502.2 ms | **502.5 ms** |
-| 1,000 ms | 1,002.3 ms | 1,002.2 ms | 1,002.2 ms | **1,002.2 ms** |
+### Estimate timing with your own key
 
-The [test server](tests/api_latency.py) runs on this PC. It accepts the same image request through Halodive’s OpenAI client, waits the specified interval and returns a fixed answer. The extra 2–3 ms includes local HTTP handling and scheduling. No GPT model ran during these trials. Internet latency, provider queues and actual inference depend on your connection and model.
+**Estimated total = measured total − measured HTTP time + (your average HTTP time × API calls).** For the click above, add about 34 ms to your own API response time. This assumes similar local processing and a single successful request.
 
-### Measure your own API
-
-From a source checkout with Python 3.13, run the [benchmark](tests/api_latency.py) against Ollama with the model installed.
+To reproduce the table on Windows, run these commands from the repository root. The default test needs no key and sends nothing to the internet.
 
 ~~~bat
 py -3.13 -m pip install "Pillow>=10.1"
-py -3.13 tests\api_latency.py --provider simulation --runs 3
-py -3.13 tests\api_latency.py --provider Ollama --model qwen3-vl:2b
+py -3.13 tests\action_latency.py --runs 5
 ~~~
 
-For a direct OpenAI test, set `OPENAI_API_KEY` securely in your environment and replace `YOUR_MODEL_ID` with a vision model that supports Chat Completions on your account. The test makes three billable requests. It sends a generated table and never reads your desktop. Only correct answers count toward a reported median.
+To measure a real provider, set `OPENAI_API_KEY` securely in your environment and replace `YOUR_MODEL_ID` with a compatible vision model. The first command makes five billable requests using a generated image. The second runs locally. Replace `YOUR_MEAN_MS` with the reported mean in milliseconds. A real task can take longer if it requires more reasoning or retries.
 
 ~~~bat
-py -3.13 tests\api_latency.py --provider OpenAI --model YOUR_MODEL_ID --runs 3
+py -3.13 tests\api_latency.py --provider OpenAI --model YOUR_MODEL_ID --runs 5
+py -3.13 tests\action_latency.py --delay-ms YOUR_MEAN_MS --runs 5
 ~~~
 
 ## Install
