@@ -18,6 +18,12 @@
 
 **Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. The GIF illustrates the API wait. The [action benchmark](#windows-benchmarks) also includes the work to carry out a command.
 
+## Acknowledgments
+
+I used [Freefall](https://github.com/walidboulanouar/freefall/tree/b015caacb838178b6cb7855e0b2e413e052725a5) as a reference and adapted parts of its open-source code while building Halodive for Windows. Thanks to the Freefall contributors for making their work available.
+
+[OpenAI’s Skydive](https://openai.com/index/meet-skydive/) inspired Halodive’s voice-and-screen experience: talk to your computer while it can see what you’re working on.
+
 ## Where Halodive shines
 
 I’m a student building a voice assistant for Windows. I wanted to scroll a page, ask a question about it and change my mind halfway through, all from the same mic.
