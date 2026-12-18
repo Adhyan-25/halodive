@@ -22,6 +22,8 @@ user.ChildWindowFromPointEx.argtypes = [w.HWND, w.POINT, w.UINT]
 user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user.GetAncestor.argtypes = [w.HWND, w.UINT]
+user.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
+user.FindWindowExW.restype = w.HWND
 user.GetAsyncKeyState.restype = c.c_short
 for name in ("IsWindowVisible", "IsIconic", "IsWindowEnabled"):
     getattr(user, name).argtypes = [w.HWND]
@@ -48,17 +50,35 @@ class Window:
     def __init__(self, req):
         self.handle = req.get("hwnd", 0)
         self.pid = req.get("pid", 0)
+        self.core = None
         self.origin = (0, 0)
         self.size = (1280, 720)
         if self.handle:
             self.origin, self.size = self.geometry()
+            if req.get("app", "").lower() == "applicationframehost":
+                self.core = self.hosted_child()
+
+    def hosted_child(self):
+        # Windows hosts some packaged apps in a frame owned by another PID.
+        # Pin the one direct CoreWindow to this task, never an arbitrary child.
+        cls = "Windows.UI.Core.CoreWindow"
+        hwnd = user.FindWindowExW(self.handle, None, cls, None)
+        if not hwnd or user.FindWindowExW(self.handle, hwnd, cls, None):
+            return None
+        pid = w.DWORD()
+        if user.GetWindowThreadProcessId(hwnd, c.byref(pid)) and user.IsWindowVisible(hwnd):
+            return hwnd, pid.value
+        return None
 
     def check(self, handle):
         pid = w.DWORD()
         thread = user.GetWindowThreadProcessId(handle, c.byref(pid))
         if (
             not thread
-            or pid.value != self.pid
+            or (pid.value != self.pid and not (
+                handle != self.handle and self.core == (handle, pid.value)
+                and self.hosted_child() == self.core
+            ))
             or user.GetAncestor(handle, 2) != self.handle
         ):
             raise ValueError("The selected window closed or the target changed.")
@@ -79,6 +99,8 @@ class Window:
         return (point.x, point.y), (rect.right, rect.bottom)
 
     def verify(self):
+        if self.core and self.hosted_child() != self.core:
+            raise ValueError("The packaged app changed. Select its window again.")
         if self.geometry() != (self.origin, self.size):
             raise ValueError("The window moved or resized. Run again.")
 
@@ -198,7 +220,7 @@ class Window:
                     self.post(h, down, mask, packed(local))
                     self.post(h, down + 1, 0, packed(local))
             return
-        h = self.keyboard_target(typing=op == "type" and not drive)
+        h = self.keyboard_target(typing=op == "type")
         if op == "press":
             keys = read_chord(action["keys"])
             if drive:

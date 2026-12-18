@@ -107,7 +107,7 @@ SITES = {
 
 def destination(text):
     text = text.strip().rstrip(".,!?")
-    text = re.sub(r"\s+dot\s+", ".", text, flags=re.I)
+    text = re.sub(r"\s+dot\s+|\s*\.\s*", ".", text, flags=re.I)
     result = SITES.get(text.casefold()) or web_address(text)
     if (
         result
@@ -115,6 +115,31 @@ def destination(text):
         and not reject_address(result)
     ):
         return result
+    return None
+
+
+def routine_site(url):
+    """Only a plain HTTPS origin, or our own encoded search generated below."""
+    if not url or reject_address(url):
+        return False
+    if re.fullmatch(r"https://www\.google\.com/search\?q=(?:[a-z0-9+_.~-]|%[0-9a-f]{2})+", url, re.I|re.ASCII):
+        return True
+    domain = re.fullmatch(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})/?",
+                          url, re.I|re.ASCII)
+    return bool(domain and not domain[1].lower().endswith((".local",".internal",".localhost",".lan",".exe")))
+
+
+def browser_request(text):
+    """Interpret only a direct user request. Model proposals never use this grammar."""
+    text = re.sub(r"^(?:please|can you|could you)[,\s]+", "", text.strip(), flags=re.I)
+    goto = re.fullmatch(r"(?:go to|navigate to|open|visit)\s+(.+)", text, re.I)
+    if goto:
+        return destination(goto[1])
+    search = re.fullmatch(r"(?:search(?: google| the web)?(?: for)?|google)\s+(.+)", text, re.I)
+    if search and not re.match(r"(?:this|the|on this|in this) page\b",search[1],re.I):
+        query = search[1].strip().rstrip(".")
+        if query and query.isprintable() and len(query) <= 512:
+            return "https://www.google.com/search?q=" + quote_plus(query)
     return None
 
 
@@ -140,6 +165,10 @@ def launch_request(text):
     if not match:
         return None
     verb, body = match.groups()
+    # Dictation often omits the conjunction between an app and the next verb.
+    implied = re.fullmatch(r"(.+?)[,.:!?]*\s+((?:type|press|scroll|go to|navigate to|visit|search)\s+.+)", body, re.I)
+    if implied and app_key(re.sub(r"^(?:the|my)\s+", "", implied[1], flags=re.I)) in APPS:
+        body = implied[1] + " and " + implied[2]
     parts = re.split(r"\s*,?\s+(?:and then|and|then)\s+", body, maxsplit=1, flags=re.I)
     name = re.sub(r"^(?:the|my)\s+", "", parts[0], flags=re.I).strip(" .!?,")
     key = app_key(name)
@@ -150,18 +179,9 @@ def launch_request(text):
         return None
     switch = verb.lower() == "switch to"
     if key in BROWSERS and follow and not switch:
-        goto = re.fullmatch(r"(?:go to|navigate to|open|visit)\s+(.+)", follow, re.I)
-        search = re.fullmatch(r"(?:search(?: for)?|google)\s+(.+)", follow, re.I)
-        if goto and destination(goto[1]):
-            return key, destination(goto[1]), "", False
-        if search:
-            return (
-                key,
-                "https://www.google.com/search?q="
-                + quote_plus(search[1].strip().rstrip(".")),
-                "",
-                False,
-            )
+        url = browser_request(follow)
+        if url:
+            return key, url, "", False
     return key, None, follow, switch
 
 
@@ -186,8 +206,8 @@ def app_launch(name, execute, url=None):
             stderr=subprocess.DEVNULL,
         )
         try:
-            code = process.wait(timeout=0.35)
+            code = process.wait(timeout=0.06)
         except subprocess.TimeoutExpired:
-            return
+            return process.pid
         if code:
             raise ValueError(f"Windows could not start {name} (exit code {code}).")

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Halodive halo</title>
+<defs>
+  <linearGradient id="gold" x1="0%" x2="0%" y1="0%" y2="100%">
+    <stop stop-color="#d99035"/><stop offset=".36" stop-color="#edb559"/><stop offset=".72" stop-color="#e8a842"/><stop offset="1" stop-color="#cb7f25"/>
+  </linearGradient>
+  <linearGradient id="light" x1="0%" x2="7%" y1="0%" y2="100%">
+    <stop stop-color="#ffe2a6"/><stop offset=".38" stop-color="#fff5d9"/><stop offset=".72" stop-color="#ffedbd"/><stop offset="1" stop-color="#fff7df"/>
+  </linearGradient>
+  <filter id="bloom" x="-.2" y="-.65" width="1.4" height="2.3"><feGaussianBlur stdDeviation="4.1"/></filter>
+  <filter id="warmth" x="-.14" y="-.4" width="1.28" height="1.8"><feGaussianBlur stdDeviation="1.8"/></filter>
+</defs>
+<g fill="none">
+  <ellipse cx="128" cy="128" rx="103" ry="30" stroke="#f5ae54" stroke-width="19" opacity=".38" filter="url(#bloom)"/>
+  <ellipse cx="128" cy="128" rx="103" ry="30" stroke="#ffc76d" stroke-width="14" opacity=".63" filter="url(#warmth)"/>
+  <ellipse cx="128" cy="128" rx="103" ry="30" stroke="url(#gold)" stroke-opacity=".83" stroke-width="10.5"/>
+  <ellipse cx="128" cy="128" rx="103" ry="30" stroke="url(#light)" stroke-width="7"/>
+  <path d="M34 139c15 11.3 51.5 19.1 94 19.1 36.6 0 68.7-5.9 86.8-14.7" stroke="#fff9e9" stroke-width="1.9" stroke-linecap="round" opacity=".83"/>
+</g>
+</svg>

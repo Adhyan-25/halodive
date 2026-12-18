@@ -1,57 +1,480 @@
-# Halodive
+<h1 align="center">Halodive</h1>
 
-A Windows x64 assistant for spoken or typed tasks. Start with local commands or choose a vision model to work with one window at a time.
+<p align="center"><strong>A voice and screen assistant for Windows.</strong></p>
 
-[Download the Windows preview](https://github.com/Adhyan-25/halodive/releases/latest/download/Halodive.exe)
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#what-it-can-do">Features</a> ·
+  <a href="#architecture-and-workflow">Architecture</a> ·
+  <a href="#windows-benchmarks">Benchmarks</a> ·
+  <a href="#command-line">Command line</a> ·
+  <a href="#live-view-preview">Live view</a> ·
+  <a href="#build-and-test">Build</a>
+</p>
 
-![Halodive in Background mode](desktop/preview.png)
+<p align="center">
+  <img src="docs/media/halodive-terra.gif" width="800" alt="Halodive answers a spoken question about a table with GPT-6.1 Terra Fast. The replay shows the answer after 2.618 seconds.">
+</p>
 
-## First run
+**Which team had the largest gain?** The animation replays a [measured Windows trial](docs/benchmarks/screen-questions.csv) in the Halodive workspace. Lake was the correct answer. The timer starts at the end of speech and stops when the answer appears. **2.618 seconds** was the median of three trials using local Whisper and GPT-6.1 Terra Fast through a signed-in Codex client. The caption and timer are added for the replay.
 
-1. Open Halodive.exe on Windows 10 or 11 x64 with .NET Framework 4.8. The preview is unsigned. It unpacks its embedded Python runtime under %LOCALAPPDATA%\Halodive.
-2. Pick **Scroll down** and select **Preview**. With no window selected this uses a sample 1280 × 720 area. No key or network is needed.
-3. Select an open window, then choose **Background** or **Drive** for real input. Try “type hello” in a blank document. Review each confirmation. Refresh the list if you just opened the app.
-4. With **Background** and **Auto** selected, put the pointer over a scrollable page in the active app, hold **Ctrl + Space**, say “scroll down” and pause briefly. Halodive starts recognition after about 320 ms of quiet. You can keep holding the keys while it scrolls. Releasing early also submits the audio. Each hold runs at most one request. You can also pick a specific window and hold the microphone button. A selected window takes priority over the active app.
-5. Say “open Chrome” with **Ctrl + Space** or the microphone button. No window selection is needed. For repeated requests, choose **Hands-free** and confirm. For up to five minutes, nearby voices can issue commands between tasks. Say “stop listening” between requests or click **End voice** to finish. Hiding the window ends hands-free listening.
-6. Choose Stop or press **Esc twice within a second** to cancel. Decline any open confirmation. Cancellation cannot undo input already sent. The arrow button hides Halodive in the tray. Close the window to quit.
+## Where Halodive shines
 
-| Mode | Behavior |
+I’m a student building a voice assistant for Windows. I wanted to scroll a page, ask a question about it and change my mind halfway through, all from the same mic.
+
+- **Everyday commands stay on your PC.** Say “scroll down” or “next tab” without an API key. A warm scroll took [201 ms at the median](docs/windows-comparison.md) across 20 Windows trials.
+- **Switch between local and cloud vision.** The setup screen checks RAM, graphics memory and free space, recommends a model and lets you download it through Ollama. You can also use your ChatGPT sign-in or a provider key.
+- **Interrupt a slow answer.** In two Chrome trials, a replacement command cancelled the previous request in 286 and 301 ms. Those times measure cancellation, not completion of the next task.
+- **Keep the app out of the way.** The mic collapses the workspace into a floating halo. Double-click it to reopen the conversation without ending the session.
+
+Local vision runs on your own CPU and GPU, so model size, available memory, and other
+apps competing for hardware affect response time. Small models may miss details, and
+large models can take a long time to load. Free cloud providers can queue requests or
+apply rate limits. Halodive uses smaller screenshots to reduce processing and transfer
+time, which can make small text harder to read.
+
+## Architecture and workflow
+
+1. **Listen.** The Windows desktop reads 16 kHz mono audio in 40 ms blocks.
+   Live view checks the selected window up to four times per second. It
+   downscales images to 768 pixels on the long edge and skips unchanged frames.
+2. **Choose a route.** Windows recognition and local Whisper check for complete
+   commands while you speak. A supported shortcut can start immediately.
+   On ChatGPT Fast voice, a likely English screen question starts a local
+   transcription during the pause. New speech invalidates an unfinished guess.
+3. **Plan.** GPT-6.1 Terra Fast can answer a verified question from the transcript
+   and screenshot. This route has no tools. GPT-6.3 Astra handles speech clips,
+   mixed instructions and follow-ups. Both use one signed-in Codex client.
+   Optional Realtime uses a streaming API connection. Local Ollama uses
+   the separate text and vision planner.
+4. **Act and check.** The desktop checks the target, permissions and screen
+   before delivering input. The worker reports the result before the next step.
+   A new instruction can interrupt the planner or cancel the remaining steps.
+   Say **cancel task** to keep listening or **stop listening** to end the session.
+
+The [desktop audio loop](desktop/Realtime.cs) feeds the [session controller](engine/realtime.py).
+The [ChatGPT planner](engine/chatgpt_live.py) proposes actions. The
+[Windows worker](engine/dive.py) validates them and [delivers input](engine/windows.py).
+
+## Windows benchmarks
+
+Measured on 18 December 2026 on a Ryzen 5 3550H PC. The tests replayed
+synthetic English speech at normal speed. Connected tests used the ChatGPT plan.
+
+| Task | Measured result |
+| --- | ---: |
+| Compare three rows and display the team with the largest gain, previous Astra Fast path | 3.345 s median |
+| Same question, local Whisper and Terra Fast, all three answers correct | **2.618 s median** |
+| Interrupt an active request and replace it with a scroll in Chrome | **286 ms and 301 ms** to cancel |
+| Force a scroll through Terra Fast, bypassing shortcuts | 4.633 s median |
+
+Screen-question times start at the last voiced sample and end at the displayed
+answer. Cancellation starts with the new audio. The forced scroll includes
+transcription, planning and the first changed pixels. Normal scrolling uses
+a local shortcut.
+
+**What would a Realtime API connection add?** In 12 local simulations, the
+median time outside the simulated network and model was **206 ms**. Add that
+to the time for a connected service to return a complete action after speech
+detection. A 500 ms service response produced a 719 ms median visible scroll.
+These scenarios used simulated responses and real Windows input. They exclude
+connection setup and physical microphone latency.
+
+| Simulated service delay | Median from speech end to changed pixels |
+| ---: | ---: |
+| 100 ms | 320 ms |
+| 250 ms | 454 ms |
+| 500 ms | 719 ms |
+| 1,000 ms | 1,219 ms |
+
+[Methods, limitations and reproduction steps](docs/windows-comparison.md)
+
+## Install
+
+**Windows 10 or 11 x64 · .NET Framework 4.8 · unsigned preview**
+
+1. Extract the whole Windows ZIP to a writable folder, or [build from source](#build-and-test).
+2. Double-click `Halodive.exe` to open the voice workspace. It unpacks its runtime under `%LOCALAPPDATA%\Halodive`.
+3. Choose local AI or an API key below. For shortcuts alone, close setup and leave the provider on **Offline**.
+4. Select **Dry run**, hold **Ctrl + Space**, say “scroll down” and release.
+   Halodive previews the command without sending input.
+5. For real input, select a window at the top of the workspace and switch back to
+   **Auto**. This is the default when Halodive opens.
+   Start with a disposable document or a page you can safely scroll.
+
+Click the mic to start listening. After any window-sharing prompt, the workspace folds into the floating halo. Press **Esc** twice to stop.
+
+For a shortcut, right-click `Halodive.exe` and choose **Send to → Desktop (create shortcut)** under **Show more options** on Windows 11. Leave the launch arguments empty. Double-click the shortcut or the floating halo to reopen the running workspace and keep your voice session.
+
+### Update Halodive
+
+The Windows release series starts at **0.0.0**. Open **Settings → Updates → Check for updates**. For a private repository, install GitHub CLI in its default Windows location and sign in with an account that has access. Halodive checks stable GitHub releases tagged `desktop-vX.Y.Z` and ignores older preview tags. Choose **Install and restart** to replace the app. Save pending settings first.
+
+Maintainers should attach `Halodive.exe` with the same assembly version as the tag. The updater checks GitHub’s SHA-256 digest, version and embedded package before restarting. It keeps the previous executable beside the app. The Windows build folder must be writable.
+
+### Connect an API key
+
+1. Choose **Use an API key instead** during the first scan, or open **Settings → Models** later.
+2. Under **Vision provider**, select the service that issued your key, such as OpenRouter, OpenAI, Gemini or Anthropic. Keep the suggested **Model ID** or enter a vision model available to your account.
+3. Paste the key into **API key**. Check **Remember this key with Windows encryption** to store it under your Windows account. Otherwise enter it again after quitting. Choose **Save settings**.
+4. Select a disposable Notepad document with a test heading and ask “What is the heading?” Cloud requests can share window contents. If the provider refuses the request, check the key, credits and access to the selected model.
+
+### Set up local AI
+
+On first launch Halodive scans your PC and recommends the largest listed model that fits the estimated memory and storage requirements.
+
+1. To reopen the scan, select **Set up local AI** in the sidebar. The scan reads RAM, GPU memory
+   and disk space locally. If Ollama is missing, choose **Install / open Ollama**, run the [Windows installer](https://ollama.com/download/windows),
+   start it and choose **Scan again**. The setup panel connects to `127.0.0.1:11434`.
+2. Choose the recommended model. **Download model** starts an Ollama download
+   and checks the result using a generated number card. For an installed model use
+   **Test vision**. Select **Use locally** to save and return to the workspace.
+3. Under **Settings → Models**, try **Download or test quick answers** to add
+   [Qwen3 0.6B](https://ollama.com/library/qwen3:0.6b) (about 523 MB).
+   A successful test checks the option. Save to enable it.
+4. For a local check, open a disposable Notepad document, type a short heading,
+   select the window and ask “What is the heading in this window?” Keep the
+   provider set to Ollama for local planning. No cloud key is required.
+
+| Local vision planner | Suggested RAM | Dedicated GPU memory | Approximate download |
+| --- | ---: | ---: | ---: |
+| [Qwen3-VL 2B](https://ollama.com/library/qwen3-vl:2b) | 8 GB | CPU possible | 1.9 GB |
+| Qwen3-VL 4B | 16 GB | 6 GB | 3.3 GB |
+| Qwen3-VL 8B | 24 GB | 10 GB | 6.2 GB |
+
+These are Halodive's estimates. Keep another 2 GB free for setup. Pick a smaller
+model if other apps use much of your RAM or GPU. Live view loads the local
+vision model before the quick-answer model to help both fit in memory.
+The first load can take tens of seconds. Local Windows commands still work
+while the models load. If the models keep reloading, disable quick answers.
+For manual installation use `ollama pull qwen3-vl:2b` and optionally
+`ollama pull qwen3:0.6b`. Scan again after the downloads finish.
+
+## How it works
+
+1. **Listen.** Start listening with the microphone button or hold the talk shortcut.
+2. **Decide and plan.** The local decider handles [Windows commands](COMMANDS.md),
+   time, date and arithmetic. With **Quick answers** enabled, Live view can
+   start answering a short factual question while you speak. Qwen3 0.6B receives
+   only the question text on this PC. Halodive uses the reply only if the final
+   question matches. Once the desktop worker gets the final text, it waits
+   up to 650 ms for this reply. If the model declines, fails or times out,
+   Halodive falls back to your configured planner. Window questions and
+   complex tasks go straight to the planner. Paid realtime sessions use
+   their own model.
+3. **Check.** Halodive applies the selected mode, checks the target, and asks for confirmation
+   where required before sending input.
+4. **Act.** Windows handles the input. Approved model-assisted Background tasks can use the
+   bundled Rust companion and a planner connected over loopback.
+
+The WPF desktop talks to its embedded Python worker over JSON pipes. Normal
+desktop use does not require starting a separate Halodive server.
+
+## What it can do
+
+- **Floating halo.** Click once to toggle the mic. Double-click to open the workspace
+  without changing the mic state. Drag to reposition or right-click for options.
+- **Local voice commands.** Use everyday requests for scrolling, opening supported apps and
+  basic browser navigation, without setting up a model.
+- **Model-assisted window questions.** Ask what is visible in a window, or continue with a
+  follow-up when the target and model are unchanged.
+- **Spoken sequences.** Separate steps with “then.” During hands-free use, Halodive can queue
+  up to three follow-up commands, even while an app is opening.
+- **Voice Lab.** Open **Settings** (gear) and choose **Start Voice Lab** to try local speech against an
+  in-app demo. The demo pointer stays inside the pane and does not move the Windows cursor.
+
+## Command line
+
+Open the extracted folder in File Explorer, enter `cmd` in the address bar and press Enter. Keep `halodive.cmd` and `halodive-cli.ps1` beside `Halodive.exe`. The package includes Python. If you opened Command Prompt elsewhere, first run `cd /d "C:\path\to\your\extracted\folder"` with your actual folder.
+
+~~~bat
+start "" ".\Halodive.exe"
+halodive.cmd --version
+halodive.cmd --help
+halodive.cmd speech-model status
+~~~
+
+Run these examples individually. The first previews a scripted command. For the second, finish local setup first and substitute your downloaded model tag. The CLI has separate provider settings and can capture a display even in dry run. Keep keys out of command arguments.
+
+~~~bat
+halodive.cmd run --provider fake:demo --text "scroll down"
+halodive.cmd run --provider ollama:qwen3-vl:2b --text "Describe this screen"
+halodive.cmd bench -n 1
+~~~
+
+Add `--live` to a run only when you want real input. To start in floating mode after quitting, run `start "" ".\Halodive.exe" --compact`. For optional local Whisper, run `powershell.exe -NoProfile -File ".\install-voice.ps1"` and restart the desktop app.
+
+| CMD reference | Purpose |
 | --- | --- |
-| Preview | Shows the next step without sending input. |
-| Guide | Explains the next step and can show a labeled point, arrow or highlight. |
-| Background | Default mode. Spoken scroll commands and supported app launches or switches run immediately. Links, typed launches and model actions require approval. Some apps ignore window messages. Use Drive for those apps or modifier shortcuts. |
-| Drive | Brings the window forward and uses real mouse or keyboard input. Supports pointer movement and dragging. Move the mouse during planning to interrupt. |
+| `halodive.cmd run --help` | Text, WAV input, speech language, provider, capture and live control |
+| `halodive.cmd doctor --help` | Check provider and environment setup |
+| `halodive.cmd models --help` | List public model catalogs |
+| `halodive.cmd speech-model --help` | Check, download or remove CLI speech models |
+| `halodive.cmd bench --help` | Capture and provider timings |
+| `halodive.cmd replay --help` | Inspect a timing log |
+| `halodive.cmd notes --help` | Manage per-app instructions |
+| `halodive.cmd serve --help` | Start the planner server |
+| `halodive.cmd mcp --help` | Connect an MCP client |
 
-Offline examples include “page up”, “again” after scrolling, “zoom in”, “next tab”, “press control+f” and “open Notepad”. Quote literal text that sounds like a task.
+See [CLI setup](CLI.md) for optional source packages and [voice commands](COMMANDS.md) for supported phrases.
 
-Try “switch to Chrome and scroll down” or “open Chrome and go to example.com”. Supported apps include Chrome, Edge, Brave, Firefox, Opera, Notepad, Calculator, Paint, File Explorer, Word, Excel, PowerPoint, VS Code and VLC when installed. A task can include up to four explicit app requests. Preview and Guide leave apps untouched.
+## MCP
 
-## Voice and vision options
+The packaged CLI includes an MCP server for clients that support the Model Context Protocol.
+It uses standard input and output by default and also supports HTTP. Use the local transport
+and connect only clients you trust. The MCP server is separate from the desktop controls.
 
-Run ./install-voice.ps1 in PowerShell to install the optional English Whisper model and whisper.cpp CLI for your Windows account. The script checks both downloads against pinned SHA-256 hashes. Without this package, speech uses Windows dictation. Short scrolling and app commands use a local Windows speech grammar when available. Other speech uses Whisper or Windows dictation. Audio stays in memory on the PC. Choose Preview to inspect a spoken command without acting.
+~~~powershell
+.\halodive.cmd mcp --help
+~~~
 
-- **OpenRouter** defaults to nvidia/nemotron-3.5-super-vl:free. A key is required and free availability varies. There is no automatic paid fallback. If you see a rate limit, wait or select Ollama.
-- **Ollama** defaults to qwen3-vl:2b. Run "ollama pull qwen3-vl:2b" once if the model is missing. Start Ollama and select it in Settings. The saved OpenRouter key stays encrypted when switching to Ollama. To forget it, switch back to OpenRouter, uncheck Remember and save.
-- If the background window has multiple text fields and no focus, select Drive and focus the intended field. Background mode can use a single visible standard Windows edit field when the approval dialog takes focus.
+## Live view (preview)
 
-## Model settings and privacy
+Choose **Restricted** or **Full access** in the workspace. You can also right-click
+the floating ring and select **Full access** before starting. Restricted is the default.
+Full access lets supported Auto, Background and Drive steps, such as typing, clicks and
+app switches, proceed without another step confirmation. This applies to subsequent
+requests in the same session. The planner can make mistakes, and nearby voices can
+trigger actions. Use this mode only when you can supervise it. Stopping resets access
+to Restricted. Windows permissions, blocked actions and target validation still apply.
 
-Built-in commands run locally. For screen questions choose Ollama or LM Studio with a local vision model, or enter a model ID and API key for OpenAI, Gemini, Anthropic or OpenRouter. Model names are editable examples. Local servers must already be running on port 11434 or 1234 respectively. Cloud usage may cost money.
+Choose a window and provider before starting **Live view**. A new remote session asks once
+before sharing starts, whether you start it from the workspace or a microphone control.
+Review the recipient and what will be shared, and expand **Window details** to check the
+window. This does not add a confirmation to each supported step in Full access.
 
-Halodive asks before sharing a window for a vision task, including in Preview. The provider receives your request, client-area screenshots, prior steps and up to three recent exchanges for the same window and model. Clear Activity to forget that context. Visible sensitive content is not masked. Minimized, elevated, protected and GPU-rendered windows may fail or return blank images. Verify the target before approving each step. A task stops after eight iterations or before repeating an action.
+If no window is available, starting the microphone with a remote provider starts voice-only.
+Select a window and start **Live view** to share it. Choose **Voice only** in the sidebar
+or the floating ring’s menu for local commands without Live view.
 
-The API key stays in memory unless you opt in to Windows user-scoped DPAPI storage. Preferences live in %LOCALAPPDATA%\Halodive\settings.json. Quit Halodive and remove its local data folder and executable to uninstall.
+### Controlling a third-party app
+
+Select the app's window and start the mic. **Auto** uses the real cursor when
+you ask to click, hover over or drag a control. Try “Click Export” or “Hover
+over Search.” Ordinary commands such as scrolling keep using window input.
+During Live view, the planner can also use the cursor for a step within a
+larger task when the shared window is in front. Access settings still apply.
+
+Halodive looks for the exact control name using Windows accessibility data,
+then checks for a matching line of visible text using Windows OCR. It can
+also find simple colored rectangles such as “the white panel.” These lookups
+work locally. Be specific when several controls have the same name. If a target
+is missing, the configured vision planner can look for it in a shared window.
+This can take several seconds, particularly on a CPU or a busy free service.
+
+Choose **Drive** to keep using foreground input, or **Background** to keep
+the pointer still. In Background, “Use the mouse to click Export” overrides
+the setting for one task. Halodive avoids replaying an attempted click.
+If Windows refuses focus, bring the app to the front and repeat the request.
+Moving the mouse or switching focus during Drive planning interrupts the task.
+Press **Esc twice** to stop. Elevated apps and protected windows may block input.
+
+### Spoken follow-ups
+
+In standard Live view, say **then** between instructions. For example, try
+“Summarize this page, then open Notepad, then type that.” Halodive can start
+each complete step while you're still speaking and carries the answer across
+the app switch. Some screen lookups can start when two reliable transcripts
+agree, even before a pause. Free-form dictation and sensitive requests wait
+for the final transcript.
+
+Halodive compares the final words with the steps it already sent and skips those
+steps. If they differ, it stops the remaining sequence. It cannot undo an action
+already sent. Live view can follow a verified spoken launch or switch. Clicking
+into another app leaves the sharing target unchanged.
+
+Hands-free listening continues until you stop it or the session ends. Nearby voices may be
+recognized. The desktop shows when it is listening and shows a green indicator for Live view.
+Say **stop listening**, use the stop control, or press **Esc twice**. Stop before stepping away.
+
+## The Windows app
+
+| Mode | What it does |
+| --- | --- |
+| Dry run | Previews the next action without sending input. |
+| Guide | Can point to, label or highlight the suggested action. |
+| Auto (default) | Uses the cursor for pointer actions and window input for routine commands. |
+| Background | Uses window-scoped input. “Use the mouse to…” selects Drive for one task. |
+| Drive | Uses the real mouse and keyboard in the foreground, including during Live view. |
+
+The default push-to-talk shortcut is **Ctrl + Space**. Hold it, speak a short command and
+release. An explicitly selected window takes priority over automatic selection. If the app
+you need is missing from the window list, open it, then refresh the list.
+
+## Models and speech
+
+| Option | When to use it |
+| --- | --- |
+| **Offline** | Built-in local commands, without a vision model. |
+| **Ollama / LM Studio** | Window questions with a compatible local vision model. Start the local server first. |
+| **OpenRouter / OpenAI / Anthropic / Gemini** | Model-assisted work with the selected provider. Set a model and credentials where required. Availability, limits and cost depend on the provider. |
+
+Model providers are optional. Built-in local commands do not require OpenAI or a ChatGPT account. The model ID is editable. Ollama's example model is `qwen3-vl:2b`. On supported OpenRouter
+Live view requests, the app can also prepare a local Ollama fallback if that model is installed.
+Selecting a local provider is the way to avoid sending model requests to a cloud provider.
+Select the provider at the bottom of the sidebar to open model settings. **Paid realtime** stays visible when enabled.
+
+Speech uses local Windows recognition or an installed local Whisper option. See
+[install-voice.ps1](install-voice.ps1) for the optional Windows Whisper setup. A physical
+microphone, audio device and installed speech language can change recognition results.
+
+### Speed and realtime audio
+
+Halodive starts offline on a new PC. The default OpenRouter model uses the free tier
+with local speech recognition. Free requests may queue or hit rate limits. An installed
+local vision model can take longer to load and read images, especially on a CPU.
+The desktop keeps Whisper loaded during a listening session when supported. Simple
+spoken commands can run locally while the app prepares a longer screen request.
+
+When Live view starts with a Qwen3-VL model from local setup, Halodive asks
+Ollama to load it in the background. The preload contains no speech or screenshots.
+For questions like “What website is this?”, Halodive can use visible browser text
+while you speak. It checks the final wording and window image before using an early
+answer. A matching local request keeps its original 60-second deadline.
+
+Standard Live view keeps the latest image of the shared window in memory on your PC.
+It aims for two captures per second while listening quietly and four during speech
+or a task. Actual speed depends on your PC and the app. Idle captures stay local.
+When the window changes, Halodive discards outdated browser text and checks any
+pending plan against the new image before using it.
+
+The first complex spoken action starts a planner session for that window. During
+the task, the Windows client sends changes to the local planner and refreshes it
+once a second even if the image stays still. Screen refreshes alone don't call a
+cloud model. Between tasks, the desktop resumes sampling and the planner connection
+stays available. Switching the shared window, opening Settings or stopping Live view
+ends that session. Providers can close idle connections and charge per request.
+
+Desktop snapshots use a 768-pixel long edge. The native Background companion caps
+frame width at 960 pixels. Both use JPEG quality 58. Smaller frames can reduce
+transfer time and make fine text harder to read. Enlarge small text before asking.
+
+**Settings → Voice → Stream microphone audio and window updates** opts into a separate
+voice model for Live view. This overrides the model ID for that session, even
+when the saved ID ends in `:free`.
+
+With **ChatGPT** selected, sign in to Codex on this PC. This mode requires
+GPT-6.3 Astra with audio and image inputs on your plan. No API key is used.
+The app keeps Codex connected, buffers microphone audio and watches the selected
+window for changes up to four times per second. During speech it sends short
+WAV clips and an image to Astra. The first request starts after about 1.3 seconds
+of buffered audio or at a pause. Further requests use the latest audio and
+window. As soon as speech ends, Halodive replaces any unfinished preview with
+the complete request. Nearby voices may be included and requests count against your
+plan. Windows checks for a local command during pauses. Supported commands
+include scrolling, tab switching, zoom, browser navigation, app launches and
+exact control labels in Auto or Drive mode. Join clear commands with “then”.
+Halodive checks each step against the current window and stops a sequence if a
+step fails. A rejected or interrupted step is never a reason to retry it.
+Start another instruction to interrupt pending reasoning or the rest of a task.
+Say **“cancel task”** or **“stop”** to cancel and keep listening. A single
+app launch can finish first so a follow-up reaches the new app. Completed
+actions stay in place. During spoken playback, use a stop phrase first so the
+speaker audio isn't taken as a new instruction.
+
+In **Settings → Voice**, **Fast voice** requests higher priority from Codex
+for voice sessions and enables the Terra question route when available.
+It uses more of your ChatGPT allowance. Turn it
+off for Standard. This setting leaves other Codex sessions unchanged.
+
+Say “stop listening”, click the mic again or press Esc twice to stop. To keep
+microphone audio local and send only transcripts and images, leave streaming off.
+
+OpenAI, Gemini and OpenRouter require paid realtime API access.
+The app keeps a connection open, sends microphone audio and changed frames, and checks
+each proposed action before dispatch. Click the mic again or press Esc twice to stop.
+A disconnect stops the session. No paid connection is opened by default.
+
+### Measure speech to pixels
+
+Run `./tests/speech-latency.ps1 -Astra -Runs 3` in PowerShell after building the app.
+This uses your signed-in ChatGPT plan. It replays synthetic voice into an isolated
+Windows fixture, measures a local shortcut alongside forced audio inference, and
+checks the first scroll during a longer sentence. The script prints a link to a
+local report. No physical microphone or personal window is needed.
+
+Use `-ScreenReasoning -Runs 3` instead of `-Astra` for a timed table-reading
+question, or `-Interrupt -Runs 2` to replace a running request and cancel one
+by voice. Add `-Fast` to measure Fast voice.
+
+For separate tests of warm shortcuts, changing windows and model requests
+during speech, see [Windows performance and feature comparison](docs/windows-comparison.md).
+
+## Command grammar
+
+| Say | Result |
+| --- | --- |
+| `scroll down` | Scrolls the selected area, or shows the step in Dry run. |
+| `open Chrome` | Opens Chrome if installed. |
+| `go to google.com` | Requests navigation. The direct route is limited to supported browser and session contexts. |
+| `type google.com` | Enters text; it does not submit the address. |
+| `open Notepad then type hello` | Opens Notepad and requests typing as a separate step. |
+| `stop listening` | Ends the hands-free voice session. |
+
+For sequences, use **then** or **and then**. Quote literal text that contains command words.
+Outside Live view, use **ask Halodive** before a model request during a hands-free local session.
+In Restricted mode unfamiliar apps can require a separate path or window confirmation.
+In Live view an unmatched app name can also be an instruction for the planner,
+such as opening a named section of the shared window.
+
+## What leaves your computer
+
+- Paid realtime Live view shares continuous microphone audio, including nearby voices,
+  and changed images of the shared window until stopped.
+- Standard desktop speech recognition runs locally. With a remote model, selected window images,
+  provisional or final transcribed text, recent task context, and relevant accessibility
+  information can be sent to the provider. The model can see sensitive material visible in
+  the shared window; choose the target carefully.
+- Ordinary desktop capture and Live view use the selected window. An approved native Background
+  task may read all visible windows and accessibility information for the selected process.
+  These are different scopes. Desktop behavior should not be inferred from CLI capture options.
+- If you enable OpenAI cloud speech, reply text can be sent to OpenAI for synthesis.
+- A remembered API key uses Windows user-scoped DPAPI storage. Preferences and the extracted
+  runtime live under `%LOCALAPPDATA%\Halodive`. Review the app's settings before sharing a screen.
+
+## Safety
+
+- Use **Dry run** to inspect everyday local commands without sending input. Dry run does not
+  override data-sharing rules for model-assisted requests.
+- Verify the target and provider before sharing. In Restricted mode navigation and certain
+  spoken commands run directly. Full access can execute steps without asking again, including
+  steps that would otherwise require confirmation.
+- **Esc twice** stops the active session. Stop does not undo input already sent. Windows can
+  refuse focus or input for an elevated, protected or unsupported window; do not bypass that
+  restriction to make a task work.
 
 ## Build and test
 
-Run these commands in 64-bit PowerShell with .NET Framework 4.8. The build downloads the pinned CPython 3.13.12 embeddable x64 archive from python.org and verifies SHA-256. Supply -PythonZip with a local archive for an offline build. No pip packages are needed.
+Use 64-bit PowerShell on Windows, .NET Framework 4.8, Python 3.13 x64 with pip
+and stable Rust 1.85 or newer. The MSVC Rust toolchain needs the Visual Studio
+C++ build tools and a Windows SDK. Run these commands from the repository root.
 
 ~~~powershell
-.\build.ps1
-py -3.13 -IB tests\test_engine.py -v
-.\tests\voice-scroll.ps1
-Start-Process .\dist\Halodive.exe -ArgumentList '--self-test preview.png' -Wait -PassThru
+$stage = Join-Path $PWD ('dist\windows-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+.\bootstrap.ps1 -PythonPath (py -3.13 -c "import sys; print(sys.executable)") -Destination $stage
 ~~~
 
-Close any running instance first. The voice-scroll test speaks “scroll down” into an in-memory stream and checks that the packaged app scrolls a disposable Windows control before release and keeps the same position after release. Run .\tests\voice-scroll.ps1 --chrome to actually launch Chrome with synthesized speech. The self-test renders the desktop and settings, captures its own window, loads dictation grammar if available and runs a packaged offline preview. Engine tests use a disposable off-screen Windows edit control. They do not contact providers.
+The script installs dependencies into a fresh build folder, compiles Rust with the
+lockfile and includes third-party notices. Use `-UseUv` with uv if preferred.
 
+The build checks the pinned CPython archive, embedded imports and an offline command preview.
+Pass `-PythonZip` with a local archive to avoid downloading it during this step.
+
+~~~powershell
+$check = Start-Process (Join-Path $stage 'Halodive.exe') -ArgumentList '--verify-package' -WindowStyle Hidden -Wait -PassThru
+if ($check.ExitCode -ne 0) { throw 'Package verification failed.' }
+.\tests\voice-scroll.ps1 -AppDir $stage -LiveFixture
+~~~
+
+The Live fixture uses generated speech, a disposable Windows window and simulated
+providers. It checks that planning can start during speech, that a streamed step executes
+once, and that the realtime connection carries audio, window updates and tool results.
+These checks do not measure paid or free provider speed, physical headset accuracy or full
+upstream parity.
+
+## License
+
+[MIT](LICENSE). Halodive adapts code from [Freefall](https://github.com/walidboulanouar/freefall/tree/b015caacb838178b6cb7855e0b2e413e052725a5),
+copyright © 2026 Freefall contributors. The embedded Python runtime carries its own
+Python Software Foundation license. Windows packages include dependency notices under
+`ThirdParty`. Ollama, model weights and optional Whisper downloads are separate.

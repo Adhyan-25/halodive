@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace Halodive
@@ -69,12 +70,46 @@ sealed class ListeningHalo : FrameworkElement
         IsVisibleChanged += delegate { UpdatePlayback(); };
     }
 
-    internal void SetListening(bool value)
+    internal void SetListening(bool value, UIElement idle = null)
     {
         if (listening == value) return;
+        bool animate = idle != null && IsLoaded && idle.IsVisible &&
+            SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        double ringFrom = Visibility == Visibility.Visible ? Opacity : 0;
         listening = value;
-        Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        if (!animate)
+        {
+            BeginAnimation(OpacityProperty, null);
+            Opacity = 1;
+            if (idle != null)
+            {
+                idle.BeginAnimation(OpacityProperty, null);
+                idle.Opacity = value ? 0 : 1;
+            }
+            Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            Visibility = Visibility.Visible;
+            Fade(idle, idle.Opacity, value ? 0 : 1);
+            Fade(this, ringFrom, value ? 1 : 0, () =>
+            {
+                if (!listening) Visibility = Visibility.Collapsed;
+            });
+        }
         UpdatePlayback();
+    }
+
+    static void Fade(UIElement element, double from, double to, Action finish = null)
+    {
+        var fade = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(220))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop
+        };
+        if (finish != null) fade.Completed += delegate { finish(); };
+        element.SetValue(OpacityProperty, to);
+        element.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
     }
 
     void OnSystemPreference(object sender, PropertyChangedEventArgs args)
@@ -89,7 +124,7 @@ sealed class ListeningHalo : FrameworkElement
         {
             if (!timer.IsEnabled)
             {
-                clock.Restart();
+                clock.Start();
                 timer.Start();
             }
         }
@@ -100,7 +135,7 @@ sealed class ListeningHalo : FrameworkElement
     void StopPlayback()
     {
         timer.Stop();
-        clock.Reset();
+        clock.Stop();
     }
 
     static double Next(ref uint seed)
@@ -131,7 +166,7 @@ sealed class ListeningHalo : FrameworkElement
     {
         base.OnRender(drawing);
         double size = Math.Min(ActualWidth, ActualHeight);
-        if (!listening || size <= 0) return;
+        if (Visibility != Visibility.Visible || size <= 0) return;
         double scale = size / 36;
         drawing.PushTransform(new MatrixTransform(scale, 0, 0, scale, ActualWidth / 2, ActualHeight / 2));
         double time = clock.Elapsed.TotalSeconds;

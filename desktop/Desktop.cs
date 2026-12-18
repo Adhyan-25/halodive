@@ -23,9 +23,14 @@ namespace Halodive
 public class Preferences
 {
     public string Vendor = "Offline", Model = "", Cipher = "";
+    public string Endpoint = "http://127.0.0.1:8000/v1";
     public string RouterCipher = "";
     public string Input = "Windows default";
-    public bool Speech;
+    public bool Speech, CloudSpeech, Realtime, FastVoice, QuickQuestions;
+    public string Language = "en";
+    public string Shortcut = "Ctrl + Space";
+    public bool RememberTasks, LocalOnly;
+    public string LocalVision = "qwen3-vl:2b";
 }
 
 sealed partial class Desktop
@@ -39,11 +44,14 @@ sealed partial class Desktop
         new Dictionary<string, string> { { "Offline", "" },
                                          { "Ollama", "qwen3-vl:2b" },
                                          { "LM Studio", "" },
+                                         { "ChatGPT", "default" },
+                                         { "vLLM", "" },
+                                         { "OpenAI-compatible", "" },
                                          { "OpenAI", "gpt-4o-mini" },
                                          { "Gemini", "gemini-2.5-flash" },
                                          { "Anthropic", "claude-sonnet-4-5" },
                                          { "OpenRouter", "nvidia/nemotron-3.5-super-vl:free" } };
-    readonly string[] modes = { "Preview", "Guide", "Background", "Drive" };
+    readonly string[] modes = { "Preview", "Guide", "Auto", "Background", "Drive" };
     readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
     readonly Stopwatch clock = Stopwatch.StartNew();
     Preferences prefs = new Preferences();
@@ -51,10 +59,8 @@ sealed partial class Desktop
     int[] voicePoint;
     Target recentWindow, spokenTarget;
     bool cancelSpeech;
-    TextBox prompt;
+    string voiceTranscript = "";
     ComboBox targets, providers;
-    Button run;
-    readonly ListeningHalo listeningHalo = new ListeningHalo();
     Microphone mic;
     SpeechRecognitionEngine quickSpeech;
     Grammar scrollPhrases;
@@ -74,30 +80,89 @@ sealed partial class Desktop
     }
     void Status(string value)
     {
-        Get<TextBlock>("Status").Text = value;
+        PopoverStatus(value);
+        UpdateOrb();
+    }
+    readonly TextBox endpointInput = new TextBox();
+    readonly StackPanel endpointGroup = new StackPanel();
+    static bool CustomServer(string name) { return name == "vLLM" || name == "OpenAI-compatible"; }
+    static bool NeedsKey(string name) { return Remote(name) && name != "ChatGPT" && !CustomServer(name); }
+    static bool ValidEndpoint(string address)
+    {
+        Uri uri;
+        return Uri.TryCreate(address, UriKind.Absolute, out uri) && uri.Host != "" &&
+            uri.Query == "" && uri.Fragment == "" && uri.UserInfo == "" &&
+            !address.Contains("@") && !address.Contains("\\") && !address.Any(Char.IsWhiteSpace) &&
+            (uri.Scheme == "https" || (uri.Scheme == "http" &&
+              (uri.Host == "localhost" || uri.Host == "127.0.0.1" || uri.Host == "[::1]")));
+    }
+    void ResolveModelSpec()
+    {
+        var input = Get<TextBox>("Model");
+        var spec = input.Text.Trim();
+        int split = spec.IndexOf(':');
+        if (split <= 0) return;
+        string prefix = spec.Substring(0, split).Trim().ToLowerInvariant();
+        if (prefix == "codex") prefix = "chatgpt";
+        var vendor = models.Keys.FirstOrDefault(name => name.Replace(" ", "").ToLowerInvariant() == prefix);
+        if (vendor == null || vendor == "Offline") return; // Keep tags like qwen3-vl:2b.
+        string id = spec.Substring(split + 1).Trim();
+        providers.SelectedItem = vendor;
+        input.Text = id == "" && vendor == "ChatGPT" ? "default" : id;
     }
     static bool Remote(string name)
     {
         return name != "Offline" && name != "Ollama" && name != "LM Studio";
     }
-    void Show()
+    internal void Show()
     {
+        if (closing) return;
+        foreach (Window dialog in w.OwnedWindows)
+            if (dialog.IsVisible && dialog.ShowActivated)
+            {
+                dialog.Activate();
+                return;
+            }
+        if (orb != null)
+        {
+            bubble.IsOpen = false;
+            orbClick.Stop();
+            orb.Hide();
+        }
+        w.Opacity = 1;
+        w.ShowActivated = true;
+        w.ShowInTaskbar = true;
         w.Show();
         w.WindowState = WindowState.Normal;
         w.Activate();
     }
 
-    internal Desktop(Window shell, string path)
+    internal bool NeedsLocalSetup
+    {
+        get
+        {
+            return !File.Exists(prefsFile);
+        }
+    }
+
+    internal void BeginLocalSetup()
+    {
+        Settings(true);
+        OpenModelManager();
+    }
+
+    internal Desktop(Window shell, string path, bool showSetupOnLaunch = false)
     {
         w = shell;
         root = path;
-        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
-        var art =
-            Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-        w.Icon = art;
-        Get<Image>("Logo").Source = art;
-        Get<Grid>("LogoHost").Children.Add(listeningHalo);
-        tray.Icon = icon;
+        using (var source = Native.Resource("halo"))
+        {
+            var art = BitmapFrame.Create(source, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            w.Icon = art;
+            Get<Image>("Logo").Source = art;
+        Get<Grid>("LogoHost").Children.Add(headerListeningHalo);
+        }
+        tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(typeof(Desktop).Assembly.Location);
         tray.Text = "Halodive";
         tray.MouseClick += (s, e) =>
         {
@@ -107,19 +172,13 @@ sealed partial class Desktop
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open Halodive", null, (s, e) => Show());
         menu.Items.Add("Stop task", null, (s, e) => Stop());
-        menu.Items.Add("Quit", null, (s, e) => w.Close());
+        menu.Items.Add("Quit", null, (s, e) => Quit());
         tray.ContextMenuStrip = menu;
-        Btn("Tray").Click += (s, e) =>
-        {
-            if (handsFree)
-                Stop();
-            w.Hide();
-        };
+        Btn("Tray").Click += (s, e) => Compact();
+        Btn("Live").Click += (s, e) => ToggleLive(targets.SelectedItem as Target);
         Btn("Session").Click += (s, e) => ToggleSession();
-        prompt = Get<TextBox>("Prompt");
         targets = Get<ComboBox>("Target");
         providers = Get<ComboBox>("Provider");
-        run = Btn("Run");
         try
         {
             prefs = json.Deserialize<Preferences>(File.ReadAllText(prefsFile));
@@ -133,10 +192,14 @@ sealed partial class Desktop
         {
             prefs = new Preferences();
         }
-        Get<TextBlock>("Badge").Text = prefs.Vendor;
+        if (prefs.LocalOnly && Remote(prefs.Vendor)) { prefs.Vendor = "Offline"; apiKey = ""; }
+        Microphone.Language = LanguageCodes.Contains(prefs.Language) && Microphone.Multilingual ? prefs.Language : "en";
+        ReadActivity();
+        Btn("History").Click += delegate { OpenHistory(); };
+        Get<ComboBox>("Shortcut").ItemsSource = shortcuts;
         providers.ItemsSource = models.Keys;
         providers.SelectionChanged += (s, e) => LoadProvider();
-        Btn("Settings").Click += (s, e) => Settings(Get<Grid>("Home").IsVisible == true);
+        Btn("Settings").Click += (s, e) => Settings(Get<Grid>("Home").IsVisible);
         Btn("Cancel").Click += (s, e) => Settings(false);
         Btn("Save").Click += (s, e) => Save();
         Btn("StartVoiceLab").Click += (s, e) => StartVoiceLab();
@@ -144,90 +207,67 @@ sealed partial class Desktop
         w.StateChanged += (s, e) => { if (w.WindowState == WindowState.Minimized) EndVoiceLab(); };
         foreach (string item in modes)
             Get<RadioButton>(item).Checked += (s, e) => UpdateMode();
+        Get<RadioButton>("Restricted").Checked += delegate {
+            if (!resettingAccess && (handsFree || talking || finishingVoice || process != null)) Stop();
+            UpdateMode();
+            UpdateOrb();
+        };
+        Get<RadioButton>("FullAccess").Checked += delegate {
+            UpdateMode();
+            UpdateOrb();
+        };
         UpdateMode();
-        prompt.TextChanged += (s, e) =>
-        {
-            if (!talking && !finishingVoice)
-                voicePoint = null;
-            Get<TextBlock>("Hint").Visibility = prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
-        };
-        prompt.PreviewKeyDown += (s, e) =>
-        {
-            if (handsFree && e.Key != Key.LeftCtrl && e.Key != Key.RightCtrl)
-                Stop();
-            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
-            {
-                e.Handled = true;
-                if (process == null && run.IsEnabled)
-                    Begin();
-            }
-        };
-        foreach (var name in new[] { "Scroll", "Notepad", "Zoom" })
-            Btn(name).Click += (s, e) =>
-            {
-                prompt.Text = (string)((Button)s).Content;
-                prompt.Focus();
-                prompt.CaretIndex = prompt.Text.Length;
-            };
+        InitPopover();
+        InitSettingsPanel();
+        UpdateRoute();
+        Btn("NavHome").Click += delegate { if (Get<ScrollViewer>("Options").IsVisible) Settings(false); Btn("Talk").Focus(); };
         Btn("Clear").Click += (s, e) =>
         {
+            activity.Clear();
+            SaveActivity();
             history.Clear();
             Native.ClearMark();
             var panel = Get<StackPanel>("Log");
-            while (panel.Children.Count > 1)
-                panel.Children.RemoveAt(1);
-            Get<StackPanel>("Examples").Visibility = Visibility.Visible;
+            panel.Children.Clear();
+            ShowConversation(false);
+            Get<TextBlock>("Elapsed").Text = "";
+            Btn("Talk").Focus();
+            Status("Ready");
         };
         Btn("Refresh").Click += (s, e) => Refresh();
-        run.Click += (s, e) =>
-        {
-            if (process != null)
-                Stop();
-            else
-                Begin();
-        };
-        Btn("Talk").PreviewMouseLeftButtonDown += (s, e) =>
-        {
-            Btn("Talk").CaptureMouse();
-            StartVoice(false);
-            e.Handled = true;
-        };
-        Btn("Talk").PreviewMouseLeftButtonUp += (s, e) =>
-        {
-            Btn("Talk").ReleaseMouseCapture();
-            EndVoice();
-            e.Handled = true;
-        };
-        Btn("Talk").LostMouseCapture += (s, e) =>
-        {
-            if (!fromKey)
-                EndVoice();
-        };
+        Btn("Talk").Click += (s, e) => ToggleMic();
         w.SourceInitialized += delegate
         {
             handle = new WindowInteropHelper(w).Handle;
             HwndSource.FromHwnd(handle).AddHook(OnMessage);
-            if (!Native.RegisterHotKey(handle, 21, 0x4002, 32))
-                Get<TextBlock>("Keys").Text = "Button only";
+            RegisterTalk();
             tray.Visible = true;
             poll.Start();
             Refresh();
         };
         w.Loaded += delegate
         {
-            prompt.Focus();
+            Task.Run((Action)WarmRecognition);
+            if (showSetupOnLaunch && NeedsLocalSetup)
+                w.Dispatcher.BeginInvoke(new Action(BeginLocalSetup));
         };
         w.Closed += delegate
         {
             closing = true;
             EndVoiceLab();
             poll.Stop();
+            fade.Stop();
+            if (orb != null)
+            {
+                bubble.IsOpen = false;
+                orb.Close();
+            }
             Native.UnregisterHotKey(handle, 21);
             Stop();
             if (mic != null)
                 mic.Dispose();
-            if (quickSpeech != null && !finishingVoice)
-                quickSpeech.Dispose();
+            Task.Run((Action)CloseRecognition);
+            Silence();
             if (speaker != null)
                 speaker.Dispose();
             tray.Visible = false;
@@ -236,101 +276,97 @@ sealed partial class Desktop
         };
         poll.Tick += delegate
         {
+            if (mic != null)
+                Get<ProgressBar>("Level").Value = mic.Level();
+            if (process != null)
+                Get<TextBlock>("Elapsed").Text = TimeSpan.FromMilliseconds(clock.ElapsedMilliseconds - startedTask).ToString(@"m\:ss");
             SessionTick();
             if (!talking && !finishingVoice && process == null && !w.IsActive &&
                 Native.GetForegroundWindow() != handle &&
                 Native.GetForegroundWindow().ToInt64() != (recentWindow == null ? 0 : recentWindow.Handle))
-                recentWindow = Native.Foreground();
-            if (mic != null)
-                Get<ProgressBar>("Level").Value = mic.Level();
+                recentWindow = Native.Foreground() ?? recentWindow;
             if (talking && ((mic != null && mic.PhraseEnded) || clock.ElapsedMilliseconds - voiceStart > 30000 ||
-                            (fromKey && (!Down(32) || !Down(17)))))
+                            (fromKey && (!Down(TalkKey) || !Down(17)))))
                 EndVoice();
             bool esc = Down(27);
             if (esc && !escDown)
             {
                 long now = clock.ElapsedMilliseconds;
-                if (speaker != null)
-                    speaker.SpeakAsyncCancelAll();
+                Silence();
                 if (now - lastEscape < 1000)
                     Stop();
                 lastEscape = now;
             }
             escDown = esc;
-            SetListeningLogo(mic != null && talking);
+            if (talking && mic != null && mic.HasVoice)
+                CheckSpeech();
+            UpdateListeningLogos();
         };
-    }
-
-    void SetListeningLogo(bool listening)
-    {
-        listening = listening && w.WindowState != WindowState.Minimized;
-        var logo = Get<Image>("Logo");
-        var visibility = listening ? Visibility.Hidden : Visibility.Visible;
-        if (logo.Visibility != visibility)
-            logo.Visibility = visibility;
-        listeningHalo.SetListening(listening);
     }
 
     void Refresh()
     {
         var old = targets.SelectedItem as Target;
         var list = new List<Target> { new Target() };
-        foreach (var p in Process.GetProcesses())
-        {
-            using (p)
-            {
-                try
-                {
-                    if (p.MainWindowHandle == IntPtr.Zero || p.MainWindowHandle == handle ||
-                        String.IsNullOrWhiteSpace(p.MainWindowTitle))
-                        continue;
-                    list.Add(new Target { Handle = p.MainWindowHandle.ToInt64(), Pid = p.Id, App = p.ProcessName,
-                                          Title = p.ProcessName + "  ·  " + p.MainWindowTitle,
-                                          Started = p.StartTime.ToFileTimeUtc() });
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                }
-                catch (InvalidOperationException)
-                {
-                }
-            }
-        }
+        list.AddRange(Native.VisibleWindows());
         targets.ItemsSource = list;
         targets.SelectedItem =
             list.FirstOrDefault(x => old != null && x.Handle == old.Handle && x.Started == old.Started) ?? list[0];
     }
+    bool FullAccess { get { return Get<RadioButton>("FullAccess").IsChecked == true; } }
+    bool autoPointer;
+    bool ActionMode { get { return mode == "Background" || mode == "Drive"; } }
     void UpdateMode()
     {
+        string previous = autoPointer ? "Auto" : mode;
         mode = modes.First(m => Get<RadioButton>(m).IsChecked == true);
-        run.Content = mode == "Preview" ? "Preview  ↗" : mode == "Guide" ? "Guide  ↗" : "Run  ↗";
-        Get<TextBlock>("ModeHelp").Text = mode == "Preview" ? "See the next step without clicking or typing."
-                                          : mode == "Guide" ? "Show where to act. You stay in control."
-                                          : mode == "Drive"
-                                              ? "Use the mouse and keyboard after you approve each step."
-                                              : "Hold Ctrl + Space and say “scroll down”. Pause briefly to scroll.";
+        bool changed = previous != mode;
+        autoPointer = mode == "Auto";
+        if (autoPointer) mode = "Background";
+        if (liveTarget != null && changed) Stop();
+        bool direct = FullAccess && ActionMode;
+        Get<Border>("AccessNotice").Visibility = direct ? Visibility.Visible : Visibility.Collapsed;
+        if (direct)
+            Get<TextBlock>("ModeHelp").Text = (mode == "Drive" || autoPointer ?
+                "Nearby voices can control your mouse and keyboard without prompts. " :
+                "Full access lets nearby voices run supported steps without prompts. ") +
+                (Remote(prefs.Vendor) ? "Window content may go to " + prefs.Vendor + ". " : "") +
+                "Press Esc twice to reset.";
     }
     void Settings(bool open)
     {
+        if (!open && quickSetup != null) quickSetup.Cancel();
         if (handsFree)
             Stop();
         if (talking || finishingVoice)
             return;
+        Btn("Live").IsEnabled = !open;
         Get<Grid>("Home").Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         Get<ScrollViewer>("Options").Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (open)
         {
+            pendingLocalVision = null;
+            quickQuestions.IsChecked = prefs.QuickQuestions;
+            languagePicker.SelectedIndex = Math.Max(0, Array.IndexOf(LanguageCodes, Microphone.Language));
+            voiceOutput.SelectedIndex = prefs.CloudSpeech ? 1 : 0;
+            Get<CheckBox>("Speak").IsChecked = prefs.Speech;
+            Get<ComboBox>("Shortcut").SelectedIndex = ShortcutIndex;
+            Get<CheckBox>("RememberTasks").IsChecked = prefs.RememberTasks;
+            Get<CheckBox>("LocalOnly").IsChecked = prefs.LocalOnly;
             Get<ComboBox>("Mic").ItemsSource = Microphone.Devices();
             Get<ComboBox>("Mic").SelectedItem = prefs.Input;
             Get<TextBlock>("VoiceHelp").Text =
-                (Microphone.Installed ? "Whisper English" : "Windows speech recognition") +
+                (Microphone.Installed ? "Whisper" : "Windows speech recognition") +
                 (" runs locally. A short pause or key release submits one command. Use Preview to see steps without " +
                  "acting.");
             providers.SelectedItem = prefs.Vendor;
             LoadProvider();
+            realtimeChoice.IsChecked = prefs.Realtime && SupportsRealtime(prefs.Vendor);
+            fastVoiceChoice.IsChecked = prefs.FastVoice;
         }
         else
             Get<PasswordBox>("Secret").Clear();
+        SetSettingsPanel(open);
     }
     void LoadProvider()
     {
@@ -338,6 +374,11 @@ sealed partial class Desktop
         if (v == null)
             return;
         bool same = v == prefs.Vendor;
+        realtimeChoice.IsChecked = same && prefs.Realtime && SupportsRealtime(v);
+        fastVoiceChoice.IsChecked = same && prefs.FastVoice;
+        endpointGroup.Visibility = CustomServer(v) ? Visibility.Visible : Visibility.Collapsed;
+        endpointInput.Text = prefs.Endpoint;
+        ExplainPerformance();
         Get<TextBox>("Model").Text = same ? prefs.Model : models[v];
         Get<PasswordBox>("Secret").Password = same ? apiKey : "";
         string remembered = v == "OpenRouter" ? prefs.RouterCipher : "";
@@ -355,10 +396,10 @@ sealed partial class Desktop
         }
         Get<CheckBox>("Remember").IsChecked =
             same ? !String.IsNullOrEmpty(prefs.Cipher) : !String.IsNullOrEmpty(remembered);
-        Get<CheckBox>("Speak").IsChecked = prefs.Speech;
         Get<StackPanel>("Details").Visibility = v == "Offline" ? Visibility.Collapsed : Visibility.Visible;
-        Get<StackPanel>("SecretBox").Visibility = Remote(v) ? Visibility.Visible : Visibility.Collapsed;
+        Get<StackPanel>("SecretBox").Visibility = Remote(v) && v != "ChatGPT" ? Visibility.Visible : Visibility.Collapsed;
         Get<TextBlock>("Privacy").Text =
+            v == "ChatGPT" ? "Uses your signed-in Codex CLI. Your task and selected window go to ChatGPT. Plan limits apply." :
             v == "Offline" ? "Built-in commands work without a model, screenshots or internet access."
                            : "For vision requests, Halodive shares the selected window and your task with " + v +
                                  (Remote(v) ? ". API usage may cost money."
@@ -369,11 +410,42 @@ sealed partial class Desktop
     {
         try
         {
+            ResolveModelSpec();
             var v = (string)providers.SelectedItem;
-            string key = Remote(v) ? Get<PasswordBox>("Secret").Password.Trim() : "";
-            var p = new Preferences { Vendor = v, Model = Get<TextBox>("Model").Text.Trim(),
+            string endpoint = endpointInput.Text.Trim().TrimEnd('/');
+            if (CustomServer(v) && !ValidEndpoint(endpoint))
+            {
+                Status("Use HTTPS or a loopback API base URL.");
+                return;
+            }
+            string key = Remote(v) && v != "ChatGPT" ? Get<PasswordBox>("Secret").Password.Trim() : "";
+            var p = new Preferences { Vendor = v, Endpoint = endpoint, Model = Get<TextBox>("Model").Text.Trim(),
+                                      Language = LanguageCodes[Math.Max(0, languagePicker.SelectedIndex)],
+                                      QuickQuestions = quickQuestions.IsChecked == true,
+                                      Realtime = realtimeChoice.IsChecked == true && SupportsRealtime(v),
+                                      FastVoice = v == "ChatGPT" && fastVoiceChoice.IsChecked == true,
+                                      CloudSpeech = voiceOutput.SelectedIndex == 1 && v == "OpenAI",
+                                      LocalVision = pendingLocalVision ?? prefs.LocalVision,
+                                      RememberTasks = Get<CheckBox>("RememberTasks").IsChecked == true,
+                                      LocalOnly = Get<CheckBox>("LocalOnly").IsChecked == true,
+                                      Shortcut = shortcuts[Math.Max(0, Get<ComboBox>("Shortcut").SelectedIndex)],
                                       Speech = Get<CheckBox>("Speak").IsChecked == true };
-            if ((v != "Offline" && p.Model == "") || (Remote(v) && key == ""))
+            if (p.Language != "en" && !Microphone.Multilingual)
+            {
+                Status("Install multilingual Whisper first.");
+                return;
+            }
+            if (p.Speech && voiceOutput.SelectedIndex == 1 && !p.CloudSpeech)
+            {
+                Status("OpenAI voice needs the OpenAI provider and API key.");
+                return;
+            }
+            if (p.LocalOnly && Remote(v))
+            {
+                Status("Choose Ollama, LM Studio or Offline for local use.");
+                return;
+            }
+            if ((v != "Offline" && p.Model == "") || (NeedsKey(v) && key == ""))
             {
                 Status("Enter the model and required key.");
                 return;
@@ -384,10 +456,15 @@ sealed partial class Desktop
             p.Input = Get<ComboBox>("Mic").SelectedItem as string ?? "Windows default";
             p.RouterCipher = v == "OpenRouter" ? "" : prefs.Vendor == "OpenRouter" ? prefs.Cipher : prefs.RouterCipher;
             File.WriteAllText(prefsFile, json.Serialize(p));
+            Silence();
             prefs = p;
+            Microphone.Language = p.Language;
+            RegisterTalk();
+            SaveActivity();
             apiKey = key;
-            Get<TextBlock>("Badge").Text = v;
             Settings(false);
+            UpdateRoute();
+            UpdateMode();
             Status("Saved");
         }
         catch (Exception ex)
@@ -426,7 +503,7 @@ sealed partial class Desktop
     {
         for (int i = 0; i < 40 && process != null; i++)
             await Task.Delay(25);
-        if (!closing && process == null && Down(17) && Down(32))
+        if (!closing && process == null && Down(17) && Down(TalkKey))
             StartVoice(true);
     }
     void StartVoice(bool hotkey, Stream pcm = null)
@@ -435,22 +512,36 @@ sealed partial class Desktop
         if (talking || finishingVoice || process != null ||
             Get<ScrollViewer>("Options").Visibility == Visibility.Visible)
             return;
-        if (speaker != null)
-            speaker.SpeakAsyncCancelAll();
+        Silence();
         try
         {
             fromKey = hotkey;
             cancelSpeech = false;
-            spokenTarget = targets.SelectedItem as Target;
+            ClearDraft();
+            spokenTarget = liveTarget ?? (targets.SelectedItem as Target);
             if (spokenTarget == null || spokenTarget.Handle == 0)
-                spokenTarget = Native.Foreground() ?? (w.IsActive ? recentWindow : null) ?? new Target();
-            mic = pcm == null ? new Microphone(prefs.Input) : new Microphone(pcm);
+                spokenTarget = Native.Foreground() ?? recentWindow ?? new Target();
+            if (pcm != null)
+            {
+                if (mic != null) mic.Dispose();
+                mic = new Microphone(pcm);
+            }
+            else if (mic == null) mic = new Microphone(prefs.Input);
             voiceStart = clock.ElapsedMilliseconds;
+            nextProbe = 11;
+            triedLocalPreview = false;
+            nextPreview = 20;
+            refinedClause = false;
+            decodingSource = null;
+            earlyTranscript = null;
+            lastProbe = -1;
+            liveMode = mode;
+            lastCandidate = null;
+            ResetSpokenSteps();
+            if (LiveFor(spokenTarget)) StartIntentWorker();
             voicePoint = hotkey ? Native.Cursor() : null;
             talking = true;
-            run.IsEnabled = false;
             Get<ProgressBar>("Level").Visibility = Visibility.Visible;
-            SetListeningLogo(true);
             Status("Listening…");
         }
         catch (Exception ex)
@@ -460,12 +551,11 @@ sealed partial class Desktop
     }
     void VoiceError(Exception ex)
     {
-        EndSession();
+        Stop();
+        Notify(ex.Message);
         Log("Voice unavailable", ex.Message);
         Status("Check the microphone in Settings");
         talking = finishingVoice = false;
-        SetListeningLogo(false);
-        run.IsEnabled = true;
         Get<ProgressBar>("Level").Visibility = Visibility.Collapsed;
     }
     void EndVoice()
@@ -474,63 +564,51 @@ sealed partial class Desktop
             return;
         try
         {
-            var clip = mic.Finish();
+            if (decodingSource != mic || mic.VoiceEnd != decodingEnd || mic.LastSound != decodingSound)
+                earlyTranscript = null;
+            var clip = handsFree ? mic.Snapshot() : mic.Finish();
+            CompletePhrase();
             Transcribe(clip);
         }
         catch (Exception ex)
         {
             VoiceError(ex);
         }
-        finally
-        {
-            mic.Dispose();
-            mic = null;
-        }
     }
-    string RecognizeCommand(Stream audio)
+    async Task<string> RecognizeCommand(Stream audio, bool quick)
     {
-        // Keep free dictation in competition with the short grammar so longer
-        // phrases ("scroll down two pages") don't become a one-notch match.
-        if (audio.Length <= 112044 && mode == "Background")
+        if (quick && audio.Length <= 112044)
         {
-            try
-            {
-                if (quickSpeech == null)
-                {
-                    var english = SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault(
-                        r => r.Culture.TwoLetterISOLanguageName == "en");
-                    if (english != null)
-                    {
-                        quickSpeech = new SpeechRecognitionEngine(english);
-                        var phrases = new GrammarBuilder { Culture = english.Culture };
-                        phrases.Append(new Choices("scroll down", "scroll up", "page down", "page up",
-                                                   "scroll down a bit", "scroll up a bit", "open Chrome",
-                                                   "open Google Chrome", "open Edge", "open Firefox", "open Notepad",
-                                                   "open Calculator", "open File Explorer"));
-                        scrollPhrases = new Grammar(phrases);
-                        quickSpeech.LoadGrammar(scrollPhrases);
-                        quickSpeech.LoadGrammar(new DictationGrammar());
-                    }
-                }
-                if (quickSpeech != null)
-                {
-                    quickSpeech.SetInputToWaveStream(audio);
-                    var result = quickSpeech.Recognize();
-                    quickSpeech.SetInputToNull();
-                    if (result != null && result.Grammar == scrollPhrases && result.Confidence >= 0.70)
-                        return result.Text;
-                }
-            }
-            catch (Exception)
-            {
-                if (quickSpeech != null)
-                    quickSpeech.Dispose();
-                quickSpeech = null;
-            }
+            var candidate = await Task.Run(() => ReadSpeech(audio));
+            if (candidate != null && candidate.Grammar == chainGrammar && candidate.Confidence >= 0.76 &&
+                Chain.Match(candidate.Text).Groups[3].Success)
+                return candidate.Text;
+            if (candidate != null && candidate.Grammar == scrollPhrases &&
+                candidate.Confidence >= (ChromeEnter(candidate.Text) ? 0.55 : 0.70))
+                return candidate.Text;
+            if (candidate != null && candidate.Grammar != chainGrammar && candidate.Grammar != scrollPhrases &&
+                candidate.Confidence >= 0.45 && liveVendor == "OpenRouter" &&
+                liveModel != null && liveModel.EndsWith(":free", StringComparison.OrdinalIgnoreCase))
+                RefineDraft(candidate.Text);
             audio.Position = 0;
         }
+        if (cancelSpeech || closing)
+            return "";
+        PreparePlanner();
+        var pending = earlyTranscript;
+        if (pending != null)
+        {
+            var decoded = await pending;
+            if (!String.IsNullOrWhiteSpace(decoded)) return decoded;
+            audio.Position = 0;
+        }
+        return await Task.Run(() => Dictate(audio));
+    }
+
+    string Dictate(Stream audio)
+    {
         if (Microphone.Installed)
-            return Microphone.Decode(audio);
+            return DecodeSpeech(audio);
         using (var recognizer = new SpeechRecognitionEngine(SpeechRecognitionEngine.InstalledRecognizers().First()))
         {
             recognizer.LoadGrammar(new DictationGrammar());
@@ -539,37 +617,98 @@ sealed partial class Desktop
             return result == null ? "" : result.Text;
         }
     }
-    async void Transcribe(Stream audio)
+    async void Transcribe(Stream audio, string ready = null)
     {
         talking = false;
         finishingVoice = true;
-        SetListeningLogo(false);
         Get<ProgressBar>("Level").Visibility = Visibility.Collapsed;
         Status("Transcribing locally…");
         try
         {
             using (audio)
             {
-                string words = await Task.Run(() => RecognizeCommand(audio));
+                bool quick = ActionMode;
+                string words = ready ?? await RecognizeCommand(audio, quick);
                 if (closing || cancelSpeech)
                     return;
-                if (handsFree && System.Text.RegularExpressions.Regex.IsMatch(
-                                     words.Trim(), @"^(?:stop listening|end session|stop)[.!?]*$",
-                                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                if (handsFree && IsVoiceStop(words))
                 {
-                    EndSession();
+                    Stop();
                     Status("Listening ended");
                     return;
                 }
-                prompt.Text = words.Trim();
-                if (prompt.Text.Length == 0)
+                voiceTranscript = words.Trim();
+                if (voiceTranscript.Length == 0)
                 {
                     Status("No speech detected");
                     return;
                 }
+                bool continuous = handsFree && ActionMode;
+                var steps = continuous || prefixTask != null || (ActionMode && Chain.IsMatch(voiceTranscript))
+                    ? VoiceSteps(voiceTranscript) : new[] { voiceTranscript };
+                // When both clauses are already known, launch the browser
+                // directly at the spoken public destination in one operation.
+                if (continuous && prefixTask == null && steps.Length == 2 &&
+                    System.Text.RegularExpressions.Regex.IsMatch(steps[0], @"^open (?:google chrome|chrome|edge|firefox)$",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+                    System.Text.RegularExpressions.Regex.IsMatch(steps[1], @"^(?:go to|open|visit) google(?: dot |\.)com[.!?]*$",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    steps = new[] { steps[0] + " and then go to google.com" };
+                int first = 0;
+                if (prefixTask != null)
+                {
+                    if (!await prefixTask || cancelSpeech || closing)
+                        return;
+                    if (mode != liveMode || !MatchesSentSteps(steps))
+                    {
+                        Status("Speech changed after an early action. Repeat the remaining steps.");
+                        return;
+                    }
+                    first = sentSteps.Count;
+                }
                 finishingVoice = false;
-                run.IsEnabled = true;
-                StartTask(spokenTarget, true);
+                if (!FullAccess && steps.Length > 8)
+                {
+                    Notify("Please give up to eight steps at a time.");
+                    return;
+                }
+                string answer = first > 0 ? taskReply ?? prefixAnswer : null;
+                // Avoid feeding a spoken reply back into an unfinished phrase.
+                if (first == steps.Length && prefs.Speech && taskReply != null &&
+                    pendingVoice.Count == 0 && (mic == null || !mic.HasVoice))
+                {
+                    DiscardPendingVoice();
+                    SpeakReply(taskReply);
+                }
+                for (int i = first; i < steps.Length; i++)
+                {
+                    if (closing || cancelSpeech || (continuous && !handsFree)) return;
+                    sequenceContinues = i + 1 < steps.Length;
+                    var task = steps[i];
+                    if (continuous && IsVoiceStop(task)) { Stop(); return; }
+                    // The previous answer is data, never another command. Only
+                    // an explicit reference within this utterance can use it.
+                    if (continuous && System.Text.RegularExpressions.Regex.IsMatch(task,
+                        @"^type (?:that|the answer|the result|the summary)[.!?]*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                        && i > 0)
+                    {
+                        if (String.IsNullOrWhiteSpace(answer))
+                        {
+                            Notify("No answer to type. Please dictate the text.");
+                            return;
+                        }
+                        task = "type " + System.Text.RegularExpressions.Regex.Replace(answer, @"\s+", " ").Trim();
+                        if (!await DispatchCore(spokenTarget, true, task, false, true)) { DiscardPendingVoice(); return; }
+                        answer = null;
+                        continue;
+                    }
+                    if (!await DispatchTask(spokenTarget, true, task, false))
+                    {
+                        DiscardPendingVoice();
+                        return;
+                    }
+                    if (taskReply != null) answer = taskReply;
+                }
             }
         }
         catch (Exception ex)
@@ -578,10 +717,13 @@ sealed partial class Desktop
         }
         finally
         {
+            sequenceContinues = false;
+            taskReply = null;
+            ResetSpokenSteps();
             finishingVoice = false;
-            if (process == null)
-                run.IsEnabled = true;
-            resumeAt = clock.ElapsedMilliseconds + 450;
+            ClearDraft();
+            if (!handsFree) DropWorker();
+            resumeAt = clock.ElapsedMilliseconds;
         }
     }
     internal async void SmokeTest(string file)
@@ -610,8 +752,7 @@ sealed partial class Desktop
             prefs = new Preferences();
             apiKey = "";
             Get<RadioButton>("Preview").IsChecked = true;
-            prompt.Text = "Scroll down";
-            StartTask(new Target(), false);
+            await DispatchTask(new Target(), false, "Scroll down", false);
             for (int i = 0; process != null && i < 150; i++)
                 await Task.Delay(100);
             var output = Get<StackPanel>("Log").Children.OfType<TextBlock>().Select(

@@ -48,14 +48,27 @@ sealed class Microphone : IDisposable
     readonly int length = Marshal.SizeOf(typeof(Header));
     readonly int flagsOffset = Marshal.OffsetOf(typeof(Header), "flags").ToInt32();
     IntPtr device, buffer, header;
-    int prepared, consumed, active, quiet, level;
+    int prepared, consumed, active, quiet, level, first = -1;
+    internal int VoiceEnd { get { return consumed - quiet; } }
+    internal int LastSound { get; private set; }
+    internal int QuietBlocks { get { return quiet; } }
+    internal int PhraseBlocks { get { return first < 0 ? 0 : consumed - first; } }
+    internal bool NeedsRotation { get { return consumed >= blocks - 4 || consumed >= 680 && active == 0; } }
+    int phraseStart;
+    internal void AdvancePhrase()
+    {
+        phraseStart = consumed;
+        first = -1;
+        active = quiet = level = 0;
+        strongest = 0;
+    }
     readonly Stream replay;
     readonly Stopwatch replayClock;
     double strongest;
     internal bool PhraseEnded
     {
         get {
-            return active >= 4 && quiet >= 8;
+            return active >= 4 && quiet >= 6;
         }
     }
     internal bool HasVoice
@@ -91,7 +104,10 @@ sealed class Microphone : IDisposable
     // Replay 16 kHz mono PCM through the same polling and endpoint logic.
     internal Microphone(Stream pcm)
     {
-        replay = pcm;
+        var copy = new MemoryStream();
+        pcm.CopyTo(copy);
+        copy.Position = 0;
+        replay = copy;
         buffer = Marshal.AllocHGlobal(capacity);
         Marshal.Copy(new byte[capacity], 0, buffer, capacity);
         replayClock = Stopwatch.StartNew();
@@ -136,15 +152,38 @@ sealed class Microphone : IDisposable
         }
         level = Math.Min(100, (int)Math.Sqrt(peak * 0.6));
         double rms = Math.Sqrt(energy / (block / 2));
+        // A soft word below the normal voice threshold still invalidates
+        // the early transcript so we capture the end of the phrase.
+        if (rms > 32) LastSound = consumed + 1;
         strongest = Math.Max(strongest * 0.99, rms);
         if (rms >= Math.Max(55, strongest * 0.085))
         {
+            if (active == 0) first = Math.Max(phraseStart, consumed - 4);
             active++;
             quiet = 0;
         }
         else if (++quiet >= 8 && active < 4)
             active = 0;
     }
+    int sentBlocks;
+    internal void StartStreaming()
+    {
+        // A local launch can hand an already-running microphone to Live view.
+        // Never forward audio captured before the shared session began.
+        sentBlocks = consumed;
+    }
+    internal byte[] Drain()
+    {
+        // The first drain can cover several seconds of connection setup.
+        // Keep the backlog in the original buffer and send bounded chunks.
+        int n = Math.Min(25, consumed - sentBlocks);
+        if (n <= 0) return null;
+        var copy = new byte[n * block];
+        Marshal.Copy(buffer + sentBlocks * block, copy, 0, copy.Length);
+        sentBlocks += n;
+        return copy;
+    }
+
     internal int Level()
     {
         if (replay != null)
@@ -179,10 +218,26 @@ sealed class Microphone : IDisposable
             if (bytes != block)
                 break;
         }
+        return Encode(n);
+    }
+
+    // Copy completed audio on the UI thread so background recognition never
+    // touches a released waveIn buffer. Ignore long idle gaps in hands-free.
+    internal MemoryStream Snapshot()
+    {
+        return Encode(consumed * block);
+    }
+    MemoryStream Encode(int n)
+    {
+        int offset = Math.Max(phraseStart, first) * block;
+        if (n - offset >= 6400)
+            n -= offset;
+        else
+            throw new Exception("Speech was too short.");
         if (n < 6400 || n > capacity)
             throw new Exception("Hold the button while speaking.");
         byte[] pcm = new byte[n];
-        Marshal.Copy(buffer, pcm, 0, n);
+        Marshal.Copy(buffer + offset, pcm, 0, n);
         int peak = 0;
         for (int i = 0; i < n; i += 2)
             peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(pcm, i)));
@@ -214,6 +269,7 @@ sealed class Microphone : IDisposable
     }
     public void Dispose()
     {
+        if (replay != null) replay.Dispose();
         if (device != IntPtr.Zero)
         {
             waveInReset(device);
@@ -228,18 +284,41 @@ sealed class Microphone : IDisposable
     }
     static readonly string Folder = Path.Combine(Native.Data, "voice");
     static readonly string Cli = Path.Combine(Folder, "whisper-cli.exe");
+    internal static string Language = "en";
+    internal static bool Multilingual { get { return File.Exists(Path.Combine(Folder, "base.bin")) && File.Exists(Cli); } }
     internal static bool Installed
     {
         get {
-            return File.Exists(Cli) && File.Exists(Path.Combine(Folder, "base.en.bin"));
+            return Language == "en" ? File.Exists(Cli) && File.Exists(Path.Combine(Folder, "base.en.bin")) : Multilingual;
         }
     }
+    internal static string DecodePreview(Stream audio)
+    {
+        return DecodeClip(audio, " -ac 384 -bs 1 -bo 1", 2);
+    }
     internal static string Decode(Stream audio)
+    {
+        // Whisper normally encodes 30 s even for a two-second request.
+        // Keep at least 7.68 s and pad longer phrases by three seconds.
+        int frames = (int)((audio.Length - 44 + 639) / 640);
+        int context = Math.Max(384, ((frames + 150 + 31) / 32) * 32);
+        if (context < 1500 && audio.CanSeek)
+        {
+            var fast = DecodeClip(audio, " -ac " + context + " -bs 1 -bo 1");
+            if (fast.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(fast,
+                @"(.{10,})\s*\1", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return fast;
+            audio.Position = 0;
+        }
+        return DecodeClip(audio, "");
+    }
+
+    static string DecodeClip(Stream audio, string settings, int threads = 4)
     {
         using (var proc = new Process())
         {
             proc.StartInfo = new ProcessStartInfo(
-                Cli, "-m base.en.bin -l en -nt -np -nf -t 4 -otxt -f -") { WorkingDirectory = Folder,
+                Cli, "-m " + (Language == "en" ? "base.en.bin" : "base.bin") + " -l " + Language + " -nt -np -nf -t " + threads + settings + " -otxt -f -") { WorkingDirectory = Folder,
                                                                            CreateNoWindow = true,
                                                                            UseShellExecute = false,
                                                                            RedirectStandardInput = true,

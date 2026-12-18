@@ -16,6 +16,8 @@ MAX_LINK_CHARS = 2048
 def read_chord(chord):
     aliases = {
         "ctrl": "control",
+        "cmd": "control",
+        "command": "control",
         "esc": "escape",
         "return": "enter",
         "pgup": "pageup",
@@ -95,6 +97,26 @@ _SHORTCUT_PHRASES = {
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    # Widely shared Windows editing chords. Keep these exact and short so
+    # prose such as "copy the link" remains a planner request.
+    "select_all": r"select\s+all",
+    "copy": r"copy(?:\s+(?:that|it|this))?",
+    "cut": r"cut(?:\s+(?:that|it|this))?",
+    "paste": r"paste(?:\s+(?:that|it|this))?",
+    "redo": r"redo(?:\s+(?:that|it|this))?",
+    "save": r"save(?:\s+(?:that|it|this))?",
+    "print": r"print(?:\s+(?:that|it|this))?",
+    "open_file": r"open\s+(?:a\s+)?file",
+    "address": r"(?:focus|select)\s+(?:the\s+)?address\s+bar",
+    "browser_address": r"(?:focus|select)\s+(?:the\s+)?url\s+bar",
+    "explorer_address": r"(?:focus|select)\s+(?:the\s+)?location\s+bar",
+    "downloads": r"(?:show|open)\s+(?:the\s+)?downloads",
+    "history": r"(?:show|open)\s+(?:the\s+)?(?:browser\s+)?history",
+    "reopen_tab": r"(?:restore|reopen)\s+(?:the\s+)?(?:last\s+)?(?:closed\s+)?tab",
+    "explorer_parent": r"(?:go\s+)?up\s+(?:one\s+)?(?:folder|level)",
+    "explorer_properties": r"(?:show|open)\s+(?:the\s+)?properties",
+    "new_folder": r"(?:create|make)\s+(?:a\s+)?new\s+folder|new\s+folder",
+    "rename": r"rename(?:\s+(?:that|it|this))?",
 }
 _SHORTCUT = re.compile(
     "^(?:"
@@ -102,7 +124,28 @@ _SHORTCUT = re.compile(
     + ")$",
     re.I,
 )
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "downloads", "history", "reopen_tab", "browser_address"})
+EXPLORER_ONLY = frozenset({"new_folder", "rename", "explorer_address", "explorer_parent", "explorer_properties"})
+_SHORTCUT_KEYS = {
+    "select_all": ("control", "a"),
+    "copy": ("control", "c"),
+    "cut": ("control", "x"),
+    "paste": ("control", "v"),
+    "redo": ("control", "y"),
+    "save": ("control", "s"),
+    "print": ("control", "p"),
+    "open_file": ("control", "o"),
+    "address": ("control", "l"),
+    "downloads": ("control", "j"),
+    "history": ("control", "h"),
+    "reopen_tab": ("control", "shift", "t"),
+    "explorer_parent": ("alt", "up"),
+    "explorer_properties": ("alt", "enter"),
+    "browser_address": ("control", "l"),
+    "explorer_address": ("control", "l"),
+    "new_folder": ("control", "shift", "n"),
+    "rename": ("f2",),
+}
 _BROWSER_NAMES = frozenset(
     {
         "chrome",
@@ -155,9 +198,14 @@ class RequestError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
 
+_LOCATION = r"(?:the )?(center|centre|middle|top left|top right|bottom left|bottom right|top|bottom|left|right)(?: of (?:the )?window)?"
+_MOVE = re.compile(r"(?:move(?: (?:the )?(?:mouse|cursor|pointer))? to|hover (?:at|over)) " + _LOCATION)
+_DRAG = re.compile(r"drag from " + _LOCATION + r" to " + _LOCATION)
+
+
 @dataclass(frozen=True)
 class Request:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | move | drag
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -166,6 +214,7 @@ class Request:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); resolve_action() turns it into pixels of the frame
+    locations: tuple[str, ...] = ()
 
 
 def _literal(s: str) -> str | None:
@@ -232,7 +281,16 @@ def interpret(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Request("press", keys=browser_keys(m.lastgroup))
+            explorer = (
+                isinstance(app, str) and app.strip().lower().removesuffix(".exe")
+                in {"explorer", "file explorer", "windows explorer"}
+            )
+            if m.lastgroup == "address" and not (explorer or browser_window(app)):
+                return None
+            if m.lastgroup in EXPLORER_ONLY and not explorer:
+                return None
+            keys = _SHORTCUT_KEYS.get(m.lastgroup)
+            return Request("press", keys=keys or browser_keys(m.lastgroup))
 
     if verb == "type" and rest:
         q = _literal(rest)
@@ -338,6 +396,12 @@ def interpret(
             return Request("click", button="right")
         return Request("click")
 
+    # Exact window-relative locations only. Named controls need a fresh frame.
+    if match := _MOVE.fullmatch(low):
+        return Request("move", locations=match.groups())
+    if match := _DRAG.fullmatch(low):
+        return Request("drag", locations=match.groups())
+
     m = _REPEAT.match(low)
     if m and last_scroll is not None and now is not None:
         t, dx, dy = last_scroll
@@ -363,6 +427,18 @@ def resolve_action(intent: Request, width: int, height: int, pointer=None) -> di
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k in ("move", "drag"):
+        # Keep the pointer away from title bars, borders and resize handles.
+        def location(name):
+            fx = 0.1 if "left" in name else 0.9 if "right" in name else 0.5
+            fy = 0.1 if "top" in name else 0.9 if "bottom" in name else 0.5
+            return round((width - 1) * fx), round((height - 1) * fy)
+        start = location(intent.locations[0])
+        action = dict(op=k, x=start[0], y=start[1])
+        if k == "drag":
+            end = location(intent.locations[1])
+            action.update(x2=end[0], y2=end[1])
+        return action
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

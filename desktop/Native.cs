@@ -20,10 +20,11 @@ using System.Threading;
 using System.Windows.Controls;
 using Forms = System.Windows.Forms;
 using Ink = System.Windows.Media;
+using UIA = System.Windows.Automation;
 using Point = System.Drawing.Point;
 
 [assembly:AssemblyTitle("Halodive")]
-[assembly:AssemblyVersion("0.2.0.0")]
+[assembly:AssemblyVersion("0.0.0.0")]
 
 namespace Halodive
 {
@@ -32,7 +33,7 @@ sealed class Target
     public long Handle;
     public int Pid;
     public string App = "";
-    public string Title = "Auto · active window when you speak";
+    public string Title = "Active window";
     public long Started;
     public override string ToString()
     {
@@ -41,9 +42,11 @@ sealed class Target
     public void Validate()
     {
         uint pid;
-        if (Handle == 0 || Native.GetWindowThreadProcessId(new IntPtr(Handle), out pid) == 0 || pid != Pid ||
-            Process.GetProcessById(Pid).StartTime.ToFileTimeUtc() != Started)
+        if (Handle == 0 || Native.GetWindowThreadProcessId(new IntPtr(Handle), out pid) == 0 || pid != Pid)
             throw new InvalidOperationException("Choose a window again.");
+        using (var process = Process.GetProcessById(Pid))
+            if (process.StartTime.ToFileTimeUtc() != Started)
+                throw new InvalidOperationException("Choose a window again.");
     }
 }
 
@@ -57,9 +60,30 @@ static class Native
     internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, StringBuilder text, int length);
+    delegate bool VisitWindow(IntPtr hwnd, IntPtr state);
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(VisitWindow visit, IntPtr state);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+    internal static System.Collections.Generic.List<Target> VisibleWindows()
+    {
+        var windows = new System.Collections.Generic.List<Target>();
+        EnumWindows((h, state) => {
+            if (IsWindowVisible(h))
+            {
+                var target = DescribeWindow(h);
+                if (target != null) windows.Add(target);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return windows;
+    }
     internal static Target Foreground()
     {
-        var h = GetForegroundWindow();
+        return DescribeWindow(GetForegroundWindow());
+    }
+    static Target DescribeWindow(IntPtr h)
+    {
         uint pid;
         if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out pid) == 0 || pid == Process.GetCurrentProcess().Id)
             return null;
@@ -105,6 +129,25 @@ static class Native
         GetCursorPos(out p);
         return new int[] { p.X, p.Y };
     }
+    [DllImport("user32.dll")]
+    static extern bool GetClientRect(IntPtr h, out System.Drawing.Rectangle rect);
+    internal static System.Drawing.Size SharedSize(Target target)
+    {
+        target.Validate();
+        var h = new IntPtr(target.Handle);
+        System.Drawing.Rectangle rect;
+        if (!IsWindowVisible(h) || IsIconic(h) || !GetClientRect(h, out rect))
+            throw new InvalidOperationException("Restore the shared window.");
+        return rect.Size;
+    }
+
+    internal static string Snapshot(Target target)
+    {
+        var size = SharedSize(target);
+        return Capture(target, size.Width, size.Height);
+    }
+
+    static readonly ImageCodecInfo FrameCodec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
     internal static string Capture(Target target, int w, int h)
     {
         target.Validate();
@@ -126,11 +169,15 @@ static class Native
                 }
             }
             target.Validate();
-            double scale = Math.Min(1.0, 1440.0 / Math.Max(w, h));
+            double scale = Math.Min(1.0, 768.0 / Math.Max(w, h));
             using (var frame = new Bitmap(full, Math.Max(1, (int)(w * scale)), Math.Max(1, (int)(h * scale)))) using (
                 var buffer = new MemoryStream())
             {
-                frame.Save(buffer, ImageFormat.Jpeg);
+                using (var settings = new EncoderParameters(1))
+                {
+                    settings.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 58L);
+                    frame.Save(buffer, FrameCodec, settings);
+                }
                 return Convert.ToBase64String(buffer.ToArray());
             }
         }
@@ -139,57 +186,181 @@ static class Native
     static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")]
     static extern bool ShowWindowAsync(IntPtr hwnd, int command);
-    internal static async Task<Target> SwitchWindow(string name, bool wait, Func<bool> cancelled)
+    static bool MatchesApp(Target t, string name)
     {
-        for (int i = 0; i < (wait ? 40 : 1); i++)
+        if (String.Equals(t.App, name, StringComparison.OrdinalIgnoreCase)) return true;
+        if (name == "calc")
+            return t.App.Equals("CalculatorApp", StringComparison.OrdinalIgnoreCase) ||
+                   t.App.Equals("Calculator", StringComparison.OrdinalIgnoreCase) ||
+                   (t.App == "ApplicationFrameHost" && t.Title.EndsWith("  ·  Calculator"));
+        return false;
+    }
+
+    internal static async Task<Target> FocusTarget(Target t, Func<bool> cancelled, bool allowBackground = false,
+                                                    bool addressBar = false)
+    {
+        t.Validate();
+        IntPtr h = new IntPtr(t.Handle);
+        if (IsIconic(h))
         {
+            ShowWindowAsync(h, 9);
+            await Task.Delay(150);
+        }
+        if (cancelled()) throw new OperationCanceledException();
+        SetForegroundWindow(h);
+        for (int i = 0; i < 10 && GetForegroundWindow() != h; i++) await Task.Delay(25);
+        // A browser's top-level window can exist before it accepts activation.
+        // Request activation through its own UIA provider once, and still
+        // require the original HWND in the foreground before sending input.
+        if (!allowBackground && !cancelled() && GetForegroundWindow() != h)
+        {
+            t.Validate();
+            try
+            {
+                var element = System.Windows.Automation.AutomationElement.FromHandle(h);
+                if (element.Current.ProcessId == t.Pid && element.Current.NativeWindowHandle == h.ToInt32())
+                {
+                    // The Chrome frame itself may not be focusable. Only try the native
+                    // omnibox for an approved address, never a web page's edit control.
+                    UIA.AutomationElement bar = null;
+                    if (addressBar)
+                    {
+                        bar = await Task.Run(() => element.FindFirst(UIA.TreeScope.Descendants,
+                            new UIA.AndCondition(
+                                new UIA.PropertyCondition(UIA.AutomationElement.ClassNameProperty, "OmniboxViewViews"),
+                                new UIA.PropertyCondition(UIA.AutomationElement.ProcessIdProperty, t.Pid),
+                                new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty, UIA.ControlType.Edit),
+                                new UIA.PropertyCondition(UIA.AutomationElement.IsOffscreenProperty, false))));
+                        t.Validate();
+                        if (cancelled()) throw new OperationCanceledException();
+                    }
+                    (bar ?? element).SetFocus();
+                }
+            }
+            catch (System.Windows.Automation.ElementNotAvailableException) { }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+            for (int i = 0; i < 24 && GetForegroundWindow() != h && !cancelled(); i++)
+            {
+                if (i % 8 == 0) { t.Validate(); SetForegroundWindow(h); }
+                await Task.Delay(25);
+            }
+        }
+        t.Validate();
+        if (cancelled()) throw new OperationCanceledException();
+        if (GetForegroundWindow() == h) return t;
+        // Windows can refuse focus to a background voice assistant. Keep the
+        // verified window as the Live view target only if it is still visible.
+        // Drive and address-bar input independently require foreground focus.
+        if (allowBackground && IsWindowVisible(h) && !IsIconic(h))
+        {
+            var current = DescribeWindow(h);
+            if (current != null && current.Pid == t.Pid && current.Started == t.Started &&
+                current.App == t.App && (current.App != "ApplicationFrameHost" || current.Title == t.Title))
+                return current;
+        }
+        throw new Exception("Windows prevented switching to " + t.App + ". Select the window and try again.");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+    static IntPtr ActiveEditor(Target target)
+    {
+        // The WinUI frame can appear before Notepad loads its document.
+        IntPtr window = new IntPtr(target.Handle);
+        IntPtr box = IntPtr.Zero;
+        while ((box = FindWindowEx(window, box, "NotepadTextBox", null)) != IntPtr.Zero)
+            if (IsWindowVisible(box)) break;
+        IntPtr editor = box == IntPtr.Zero ? FindWindowEx(window, IntPtr.Zero, "Edit", null)
+            : FindWindowEx(box, IntPtr.Zero, "RichEditD2DPT", null);
+        uint pid;
+        return editor != IntPtr.Zero && IsWindowVisible(editor) &&
+            GetWindowThreadProcessId(editor, out pid) != 0 && pid == target.Pid ? editor : IntPtr.Zero;
+    }
+
+    internal static System.Collections.Generic.Dictionary<long, IntPtr> OpenEditors()
+    {
+        return VisibleWindows().Where(t => MatchesApp(t, "notepad"))
+            .ToDictionary(t => t.Handle, ActiveEditor);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo
+    {
+        public IntPtr ExitStatus, Peb, Affinity, Priority, Pid, ParentPid;
+    }
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr process, int infoClass, out ProcessInfo info, int size, out int length);
+
+    // Packaged Notepad can keep its launcher alive without a window and
+    // create the editor in a separate child with the same executable.
+    static bool LaunchedWindow(Target target, string name, int launchedPid,
+                               System.Collections.Generic.Dictionary<long, IntPtr> editors)
+    {
+        if (!MatchesApp(target, name)) return false;
+        var editor = IntPtr.Zero;
+        if (name.Equals("notepad", StringComparison.OrdinalIgnoreCase))
+        {
+            editor = ActiveEditor(target);
+            if (editor == IntPtr.Zero || (editors != null && editors.ContainsValue(editor))) return false;
+        }
+        if (launchedPid == 0 || target.Pid == launchedPid) return true;
+        if (!name.Equals("notepad", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using (var parent = Process.GetProcessById(launchedPid))
+            using (var child = Process.GetProcessById(target.Pid))
+            {
+                ProcessInfo info;
+                int length;
+                if (child.StartTime.ToFileTimeUtc() != target.Started ||
+                    !String.Equals(parent.MainModule.FileName, child.MainModule.FileName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                // An existing packaged editor can receive a new tab from a
+                // second launcher. Only follow a changed editor in the same
+                // verified frame. Windows may keep the browser in front.
+                IntPtr before;
+                if (editors != null && editors.TryGetValue(target.Handle, out before) &&
+                    before != IntPtr.Zero && before != editor && child.StartTime < parent.StartTime) return true;
+                return NtQueryInformationProcess(child.Handle, 0, out info, Marshal.SizeOf(typeof(ProcessInfo)), out length) == 0 &&
+                    info.ParentPid.ToInt64() == launchedPid && child.StartTime >= parent.StartTime;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
+        catch (ArgumentException) { return false; }
+    }
+
+    internal static async Task<Target> SwitchWindow(string name, bool wait, Func<bool> cancelled, int launchedPid = 0,
+                                                     bool allowBackground = false,
+                                                     System.Collections.Generic.Dictionary<long, IntPtr> editors = null)
+    {
+        for (int i = 0; i < (wait ? 120 : 1); i++)
+        {
+            if (launchedPid != 0)
+            {
+                try { using (var launched = Process.GetProcessById(launchedPid))
+                    if (launched.HasExited) launchedPid = 0; }
+                catch (ArgumentException) { launchedPid = 0; }
+            }
             if (cancelled())
                 throw new OperationCanceledException();
             var current = Foreground();
-            if (current != null && String.Equals(current.App, name, StringComparison.OrdinalIgnoreCase))
+              if (current != null && LaunchedWindow(current, name, launchedPid, editors))
                 return current;
-            var matches = new System.Collections.Generic.List<Target>();
-            foreach (var p in Process.GetProcessesByName(name))
+            if (!wait || (i >= 4 && i % 4 == 0))
             {
-                using (p)
-                try
+                  var matches = VisibleWindows().FindAll(t => LaunchedWindow(t, name, launchedPid, editors));
+                if (matches.Count == 1)
                 {
-                    var h = p.MainWindowHandle;
-                    if (h == IntPtr.Zero)
-                        continue;
-                    matches.Add(new Target { Handle = h.ToInt64(), Pid = p.Id, App = p.ProcessName,
-                                             Started = p.StartTime.ToFileTimeUtc(),
-                                             Title = p.ProcessName + "  ·  " + p.MainWindowTitle });
+                    try { return await FocusTarget(matches[0], cancelled, allowBackground); }
+                    catch (Exception) { if (!wait || i >= 24 || cancelled()) throw; }
                 }
-                catch (InvalidOperationException)
-                {
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                }
-            }
-            if (matches.Count == 1 && (!wait || i >= 6))
-            {
-                var t = matches[0];
-                t.Validate();
-                IntPtr h = new IntPtr(t.Handle);
-                if (IsIconic(h))
-                {
-                    ShowWindowAsync(h, 9);
-                    await Task.Delay(150);
-                }
-                if (cancelled())
-                    throw new OperationCanceledException();
-                SetForegroundWindow(h);
-                await Task.Delay(180);
-                t.Validate();
-                if (GetForegroundWindow() == h)
-                    return t;
-                throw new Exception("Windows prevented switching to " + name + ". Select it in Window and try again.");
             }
             if (!wait)
                 break;
-            await Task.Delay(150);
+            await Task.Delay(80);
         }
         throw new Exception("Could not identify one active " + name + " window. Select the window and retry.");
     }
@@ -322,6 +493,61 @@ static class Native
         }
     }
 
+    static int VerifyPackage()
+    {
+        try
+        {
+            using (var stream = Resource("shell"))
+            {
+                var shell = (Window)XamlReader.Load(stream);
+                if (shell.FindName("Prompt") != null || !(shell.FindName("Talk") is Button) ||
+                    !(shell.FindName("Feed") is ScrollViewer))
+                    throw new InvalidDataException("Missing chat controls.");
+            }
+            using (var stream = Resource("engine"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                foreach (string name in new[] { "python.exe", "python313._pth", "dive.py", "agent.py", "glance.py", "realtime.py", "warm_voice.py",
+                                                "decider.py", "halodive-windows.exe", "halodive/__init__.py",
+                                                "packages/websockets/__init__.py" })
+                {
+                    var entry = zip.GetEntry(name);
+                    if (entry == null || entry.Length == 0)
+                        throw new InvalidDataException("Missing runtime file: " + name);
+                }
+            }
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int processId);
+
+    static void RequestWorkspace(EventWaitHandle reopen)
+    {
+        using (var self = Process.GetCurrentProcess())
+        {
+            foreach (var other in Process.GetProcessesByName(self.ProcessName))
+            using (other)
+            {
+                try
+                {
+                    if (other.Id != self.Id && other.SessionId == self.SessionId &&
+                        String.Equals(other.MainModule.FileName, self.MainModule.FileName, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(other.Id);
+                }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+        }
+        reopen.Set();
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -340,21 +566,32 @@ static class Native
             catch { Environment.ExitCode = 1; }
             return;
         }
+        if (args.Length == 1 && args[0] == "--verify-package")
+        {
+            Environment.ExitCode = VerifyPackage();
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--finish-update")
+        {
+            Desktop.FinishUpdate(args[1]);
+            return;
+        }
         bool first;
+        using (var reopen = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Halodive.ShowWorkspace"))
         using (var one = new Mutex(true, @"Local\Halodive.Desktop", out first))
         {
             try
             {
                 if (!first)
                 {
-                    MessageBox.Show("Halodive is already running. Open it from the system tray.");
+                    if (args.Length == 0) RequestWorkspace(reopen);
                     return;
                 }
                 SetProcessDpiAwarenessContext(new IntPtr(-4));
                 var app = new Application();
                 Window shell;
                 using (var stream = Resource("shell")) shell = (Window)XamlReader.Load(stream);
-                var main = new Desktop(shell, Unpack());
+                var main = new Desktop(shell, Unpack(), args.Length == 0);
                 if (args.Length == 2 && args[0] == "--self-test")
                 {
                     shell.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -367,7 +604,14 @@ static class Native
                         main.SmokeTest(args[1]);
                     };
                 }
-                app.Run(shell);
+                else if (args.Length == 1 && args[0] == "--compact") main.EnableCompact();
+                var watch = ThreadPool.RegisterWaitForSingleObject(reopen, delegate(object state, bool timeout)
+                {
+                    if (!shell.Dispatcher.HasShutdownStarted)
+                        shell.Dispatcher.BeginInvoke(new Action(main.Show));
+                }, null, Timeout.Infinite, false);
+                try { app.Run(shell); }
+                finally { watch.Unregister(null); }
             }
             catch (Exception e)
             {
