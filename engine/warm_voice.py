@@ -7,12 +7,12 @@ used. ABI declarations are pinned to whisper.cpp release b5907.
 """
 from __future__ import annotations
 
+import array
 import base64
 import ctypes
 import io
 import json
 import os
-import struct
 import sys
 import wave
 from pathlib import Path
@@ -153,15 +153,17 @@ def _samples_from_wav(encoded: str) -> tuple[ctypes.Array, int]:
     actual_frames = len(pcm) // width
     if actual_frames != count:
         raise ValueError("wave data is truncated")
+    # wave.readframes returns PCM in native byte order. Stream into one packed
+    # float buffer instead of building a tuple of Python ints and another of
+    # float arguments before copying them into the whisper.cpp input array.
+    values = memoryview(pcm).cast("h")
     if channels == 1:
-        values = struct.unpack("<%dh" % count, pcm)
-        samples = (ctypes.c_float * count)(*(v / 32768.0 for v in values))
+        floats = array.array("f", (v / 32768.0 for v in values))
     else:
-        values = struct.unpack("<%dh" % (count * 2), pcm)
-        samples = (ctypes.c_float * count)(
-            *((values[i] + values[i + 1]) / 65536.0 for i in range(0, len(values), 2))
-        )
-    return samples, count
+        it = iter(values)
+        floats = array.array("f", ((left + right) / 65536.0 for left, right in zip(it, it)))
+    # from_buffer holds the backing array alive for as long as ctypes needs it.
+    return (ctypes.c_float * count).from_buffer(floats), count
 
 
 class Whisper:

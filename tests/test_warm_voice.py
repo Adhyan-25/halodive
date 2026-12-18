@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+import gc
 import importlib.util
 import io
 import json
@@ -36,6 +38,36 @@ def wav_bytes(rate: int = 16000) -> bytes:
 
 
 class WarmVoiceTests(unittest.TestCase):
+    def test_whisper_buffer_matches_signed_pcm_reference(self) -> None:
+        # One mono fixture covers every possible PCM16 sample. Stereo includes
+        # both overflowing 16-bit sums, odd sums, and an unpaired-sign mix.
+        fixtures = [
+            (1, range(-32768, 32768)),
+            (2, [-32768, -32768, 32767, 32767, -32768, 32767, 17, 0, -17, 0]),
+        ]
+        for channels, values in fixtures:
+            with self.subTest(channels=channels):
+                output = io.BytesIO()
+                with wave.open(output, "wb") as target:
+                    target.setparams((channels, 2, 16000, 0, "NONE", "not compressed"))
+                    # wave.writeframes expects PCM in native byte order.
+                    target.writeframes(struct.pack(f"={len(values)}h", *values))
+                encoded = base64.b64encode(output.getvalue()).decode("ascii")
+                samples, count = voice._samples_from_wav(encoded)
+                self.assertEqual(count, len(values) // channels)
+                self.assertEqual(samples._type_, ctypes.c_float)
+                expected = [
+                    sum(values[i:i + channels]) / (32768 * channels)
+                    for i in range(0, len(values), channels)
+                ]
+                gc.collect()  # ctypes must keep the float storage alive on return.
+                self.assertEqual(bytes(samples), struct.pack(f"={count}f", *expected))
+
+    def test_rejects_truncated_pcm_before_conversion(self) -> None:
+        encoded = base64.b64encode(wav_bytes()[:-1]).decode("ascii")
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            voice._samples_from_wav(encoded)
+
     def test_reads_mono_and_stereo_pcm(self) -> None:
         mono = base64.b64encode(wav_bytes()).decode("ascii")
         array, count = voice._samples_from_wav(mono)
