@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/halodive-api.gif" width="800" alt="Halodive asks which team had the largest gain. The timer illustrates the assumed API delay.">
+  <img src="docs/media/halodive-api.gif" width="800" alt="Halodive hears a question about three teams and identifies Lake as the team with the largest gain. The wait time is illustrative.">
 </p>
 
 **Which team had the largest gain?** The demo shows how a request and answer appear in Halodive. The GIF illustrates the API wait. The [action benchmark](#windows-benchmarks) also includes the work to carry out a command.
